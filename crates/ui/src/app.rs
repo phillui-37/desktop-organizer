@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -9,6 +10,9 @@ use desktop_organizer_core::config::{
     AppConfig, BlurMode, load_toml_or_default, save_toml_atomic,
 };
 use desktop_organizer_core::groups::{FenceGroup, GroupsFile};
+use desktop_organizer_core::inbox::{
+    DESKTOP_INBOX_GROUP_ID, DesktopInboxState, default_desktop_dir, project_desktop_inbox,
+};
 use desktop_organizer_core::ipc::{IpcCommand, IpcListener, IpcResponse};
 use desktop_organizer_core::launcher::{build_launch_plan, execute_launch_plan};
 use desktop_organizer_core::monitors::MonitorsFile;
@@ -17,11 +21,15 @@ use desktop_organizer_core::state::{
     ConnectedMonitor, DesktopStateMachine, LayerShellCapability, NormalFenceSurface,
     OverlayBoardPlan, StateEvent, SurfacePlan,
 };
+use desktop_organizer_platform::appearance::{detect_current_wallpaper, detect_system_appearance};
 use desktop_organizer_platform::watcher::ConfigWatcher;
 use desktop_organizer_platform::{
     DesktopWindowBackend, SurfaceBounds, SurfaceVisualOptions, WindowRole, default_window_backend,
 };
-use desktop_organizer_theme::resolve::{ResolvedTheme, resolve_theme_with_config};
+use desktop_organizer_theme::palette::{
+    SystemColorHints, WallpaperPalette, extract_palette_from_image_path,
+};
+use desktop_organizer_theme::resolve::{ResolvedTheme, resolve_theme_adaptive};
 use desktop_organizer_theme::schema::{ThemePack, builtin_dark_theme, load_theme_packs};
 use gpui::{
     ActivationPolicy, AnyWindowHandle, App, Bounds, QuitMode, Size, WindowBackgroundAppearance,
@@ -36,14 +44,37 @@ use crate::overlay_board::OverlayBoardView;
 pub const GNOME_WAYLAND_DEGRADED_BANNER: &str =
     "Desktop-pinned fences require the optional GNOME Shell extension on GNOME Wayland. Peek and Hidden hotkey overlays remain active.";
 
-/// Headless-testable daemon controller coordinating config, themes, state machine,
-/// IPC commands, and Manager fallback visibility.
+fn compose_effective_groups(
+    user_groups: &GroupsFile,
+    config: &AppConfig,
+    desktop_dir: &Path,
+    desktop_state: &DesktopInboxState,
+) -> GroupsFile {
+    let mut groups: Vec<FenceGroup> = user_groups
+        .groups
+        .iter()
+        .filter(|g| g.id != DESKTOP_INBOX_GROUP_ID)
+        .cloned()
+        .collect();
+    if config.desktop_inbox_enabled {
+        groups.push(project_desktop_inbox(desktop_dir, desktop_state));
+    }
+    GroupsFile { groups }
+}
+
+/// Headless-testable daemon controller coordinating config, themes, adaptive wallpaper palette,
+/// runtime `~/Desktop` Inbox projection, state machine, IPC commands, and Manager visibility.
 pub struct DaemonController {
     paths: ConfigPaths,
     path_env: PathEnv,
     host_os: HostOs,
+    desktop_dir: PathBuf,
+    user_groups: GroupsFile,
+    desktop_state: DesktopInboxState,
     state: DesktopStateMachine,
     themes: BTreeMap<String, ThemePack>,
+    wallpaper_palette: Option<WallpaperPalette>,
+    system_hints: SystemColorHints,
     manager_open: bool,
     quit_requested: bool,
 }
@@ -83,10 +114,26 @@ impl DaemonController {
         connected_monitors: Vec<ConnectedMonitor>,
         capability: LayerShellCapability,
     ) -> Self {
-        let manager_open = groups.groups.is_empty();
+        let desktop_dir = default_desktop_dir(&path_env.home_dir);
+        let desktop_state: DesktopInboxState =
+            load_toml_or_default(&paths.desktop_state_file).unwrap_or_default();
+        let clean_user_groups = GroupsFile {
+            groups: groups
+                .groups
+                .into_iter()
+                .filter(|g| g.id != DESKTOP_INBOX_GROUP_ID)
+                .collect(),
+        };
+        let effective = compose_effective_groups(
+            &clean_user_groups,
+            &config,
+            &desktop_dir,
+            &desktop_state,
+        );
+        let manager_open = effective.groups.is_empty();
         let state = DesktopStateMachine::new(
             config,
-            groups,
+            effective,
             monitors,
             connected_monitors,
             capability,
@@ -95,8 +142,13 @@ impl DaemonController {
             paths,
             path_env,
             host_os,
+            desktop_dir,
+            user_groups: clean_user_groups,
+            desktop_state,
             state,
             themes,
+            wallpaper_palette: None,
+            system_hints: SystemColorHints::default(),
             manager_open,
             quit_requested: false,
         }
@@ -106,8 +158,54 @@ impl DaemonController {
         &self.paths
     }
 
+    pub fn config(&self) -> &AppConfig {
+        self.state.config()
+    }
+
+    /// Effective runtime groups (user groups + opt-in projected `~/Desktop` Inbox).
     pub fn groups(&self) -> &GroupsFile {
         self.state.groups()
+    }
+
+    /// Persisted user-authored groups only (excludes runtime-projected `desktop-inbox`).
+    pub fn user_groups(&self) -> &GroupsFile {
+        &self.user_groups
+    }
+
+    pub fn available_theme_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.themes.keys().cloned().collect();
+        if names.is_empty() {
+            names = vec!["dark".into(), "light".into(), "frosted".into()];
+        }
+        names
+    }
+
+    pub fn wallpaper_palette(&self) -> Option<&WallpaperPalette> {
+        self.wallpaper_palette.as_ref()
+    }
+
+    pub fn set_adaptive_context(
+        &mut self,
+        palette: Option<WallpaperPalette>,
+        hints: SystemColorHints,
+    ) {
+        self.wallpaper_palette = palette;
+        self.system_hints = hints;
+    }
+
+    pub fn set_desktop_dir(&mut self, dir: PathBuf) {
+        self.desktop_dir = dir;
+        let effective = compose_effective_groups(
+            &self.user_groups,
+            self.state.config(),
+            &self.desktop_dir,
+            &self.desktop_state,
+        );
+        self.state.apply(StateEvent::ConfigReloaded {
+            config: self.state.config().clone(),
+            groups: effective,
+            monitors: self.state.monitors().clone(),
+        });
     }
 
     pub fn manager_open(&self) -> bool {
@@ -130,6 +228,15 @@ impl DaemonController {
         self.state.apply(event)
     }
 
+    pub fn toggle_rollup(&mut self, group_id: &str) -> Result<SurfacePlan, String> {
+        let plan = self.state.apply(StateEvent::ToggleRollUp {
+            group_id: group_id.to_string(),
+        });
+        save_toml_atomic(&self.paths.monitors_file, self.state.monitors())
+            .map_err(|e| e.to_string())?;
+        Ok(plan)
+    }
+
     pub fn gnome_pinning_banner(&self) -> Option<&'static str> {
         if self.state.plan().desktop_pinning_degraded {
             Some(GNOME_WAYLAND_DEGRADED_BANNER)
@@ -145,6 +252,29 @@ impl DaemonController {
             .unwrap_or_else(builtin_dark_theme)
     }
 
+    pub fn resolved_default_theme(&self) -> ResolvedTheme {
+        let active = self.active_theme_pack();
+        resolve_theme_adaptive(
+            &active,
+            &self.themes,
+            self.state.config(),
+            None,
+            self.wallpaper_palette.as_ref(),
+            Some(&self.system_hints),
+        )
+        .unwrap_or_else(|_| {
+            resolve_theme_adaptive(
+                &builtin_dark_theme(),
+                &self.themes,
+                self.state.config(),
+                None,
+                self.wallpaper_palette.as_ref(),
+                Some(&self.system_hints),
+            )
+            .unwrap()
+        })
+    }
+
     pub fn resolved_theme_for_group(&self, group_id: &str) -> ResolvedTheme {
         let active = self.active_theme_pack();
         let override_cfg = self
@@ -154,16 +284,15 @@ impl DaemonController {
             .iter()
             .find(|g| g.id == group_id)
             .and_then(|g| g.theme_override.as_ref());
-        resolve_theme_with_config(&active, &self.themes, self.state.config(), override_cfg)
-            .unwrap_or_else(|_| {
-                resolve_theme_with_config(
-                    &builtin_dark_theme(),
-                    &self.themes,
-                    self.state.config(),
-                    None,
-                )
-                .unwrap()
-            })
+        resolve_theme_adaptive(
+            &active,
+            &self.themes,
+            self.state.config(),
+            override_cfg,
+            self.wallpaper_palette.as_ref(),
+            Some(&self.system_hints),
+        )
+        .unwrap_or_else(|_| self.resolved_default_theme())
     }
 
     pub fn resolved_themes_by_group(&self) -> BTreeMap<String, ResolvedTheme> {
@@ -175,27 +304,86 @@ impl DaemonController {
             .collect()
     }
 
+    /// Update a single group. Edits on the runtime-projected `desktop-inbox` persist tags only
+    /// into `desktop-state.toml` and NEVER write temporary desktop files into `groups.toml`.
     pub fn update_single_group(&mut self, updated: FenceGroup) -> Result<SurfacePlan, String> {
-        let mut next_groups = self.state.groups().clone();
-        if let Some(slot) = next_groups.groups.iter_mut().find(|g| g.id == updated.id) {
+        if updated.id == DESKTOP_INBOX_GROUP_ID {
+            self.desktop_state.sync_tags_from_group(&updated);
+            save_toml_atomic(&self.paths.desktop_state_file, &self.desktop_state)
+                .map_err(|e| e.to_string())?;
+            let effective = compose_effective_groups(
+                &self.user_groups,
+                self.state.config(),
+                &self.desktop_dir,
+                &self.desktop_state,
+            );
+            return Ok(self.state.apply(StateEvent::ConfigReloaded {
+                config: self.state.config().clone(),
+                groups: effective,
+                monitors: self.state.monitors().clone(),
+            }));
+        }
+
+        let mut next_user = self.user_groups.clone();
+        if let Some(slot) = next_user.groups.iter_mut().find(|g| g.id == updated.id) {
             *slot = updated;
         } else {
-            next_groups.groups.push(updated);
+            next_user.groups.push(updated);
         }
-        save_toml_atomic(&self.paths.groups_file, &next_groups).map_err(|e| e.to_string())?;
+        save_toml_atomic(&self.paths.groups_file, &next_user).map_err(|e| e.to_string())?;
+        self.user_groups = next_user;
+        let effective = compose_effective_groups(
+            &self.user_groups,
+            self.state.config(),
+            &self.desktop_dir,
+            &self.desktop_state,
+        );
         Ok(self.state.apply(StateEvent::ConfigReloaded {
             config: self.state.config().clone(),
-            groups: next_groups,
+            groups: effective,
             monitors: self.state.monitors().clone(),
         }))
     }
 
     pub fn replace_all_groups(&mut self, groups: Vec<FenceGroup>) -> Result<SurfacePlan, String> {
-        let next_groups = GroupsFile { groups };
-        save_toml_atomic(&self.paths.groups_file, &next_groups).map_err(|e| e.to_string())?;
+        let next_user = GroupsFile {
+            groups: groups
+                .into_iter()
+                .filter(|g| g.id != DESKTOP_INBOX_GROUP_ID)
+                .collect(),
+        };
+        save_toml_atomic(&self.paths.groups_file, &next_user).map_err(|e| e.to_string())?;
+        self.user_groups = next_user;
+        let effective = compose_effective_groups(
+            &self.user_groups,
+            self.state.config(),
+            &self.desktop_dir,
+            &self.desktop_state,
+        );
         Ok(self.state.apply(StateEvent::ConfigReloaded {
             config: self.state.config().clone(),
-            groups: next_groups,
+            groups: effective,
+            monitors: self.state.monitors().clone(),
+        }))
+    }
+
+    pub fn update_config(&mut self, next_config: AppConfig) -> Result<SurfacePlan, String> {
+        save_toml_atomic(&self.paths.config_file, &next_config).map_err(|e| e.to_string())?;
+        let next_paths = ConfigPaths::resolve(
+            &self.path_env,
+            self.host_os,
+            next_config.device_profile.as_deref(),
+        );
+        self.paths = next_paths;
+        let effective = compose_effective_groups(
+            &self.user_groups,
+            &next_config,
+            &self.desktop_dir,
+            &self.desktop_state,
+        );
+        Ok(self.state.apply(StateEvent::ConfigReloaded {
+            config: next_config,
+            groups: effective,
             monitors: self.state.monitors().clone(),
         }))
     }
@@ -209,11 +397,12 @@ impl DaemonController {
             IpcCommand::ToggleHiddenAll => self.state.apply(StateEvent::ToggleHiddenAll),
             IpcCommand::ToggleGroup { id } => self.state.apply(StateEvent::ToggleGroup(id)),
             IpcCommand::ToggleDesktop => self.state.apply(StateEvent::ToggleDesktop),
-            IpcCommand::ToggleRollUp { id } => {
-                let plan = self.state.apply(StateEvent::ToggleRollUp { group_id: id });
-                let _ = save_toml_atomic(&self.paths.monitors_file, self.state.monitors());
-                plan
-            }
+            IpcCommand::ToggleRollUp { id } => match self.toggle_rollup(&id) {
+                Ok(plan) => plan,
+                Err(message) => {
+                    return (IpcResponse::Error { message }, self.state.plan());
+                }
+            },
             IpcCommand::OpenManager => {
                 self.manager_open = true;
                 // Dismiss any topmost Peek/Hidden overlay so Manager is immediately visible.
@@ -236,8 +425,15 @@ impl DaemonController {
                     self.host_os,
                     config.device_profile.as_deref(),
                 );
-                let groups: GroupsFile = match load_toml_or_default(&next_paths.groups_file) {
-                    Ok(g) => g,
+                let user_groups: GroupsFile =
+                    match load_toml_or_default::<GroupsFile>(&next_paths.groups_file) {
+                    Ok(g) => GroupsFile {
+                        groups: g
+                            .groups
+                            .into_iter()
+                            .filter(|g| g.id != DESKTOP_INBOX_GROUP_ID)
+                            .collect(),
+                    },
                     Err(err) => {
                         return (
                             IpcResponse::Error {
@@ -258,11 +454,31 @@ impl DaemonController {
                         );
                     }
                 };
+                let desktop_state: DesktopInboxState =
+                    match load_toml_or_default(&next_paths.desktop_state_file) {
+                        Ok(s) => s,
+                        Err(err) => {
+                            return (
+                                IpcResponse::Error {
+                                    message: err.to_string(),
+                                },
+                                self.state.plan(),
+                            );
+                        }
+                    };
                 self.paths = next_paths;
+                self.user_groups = user_groups;
+                self.desktop_state = desktop_state;
                 self.themes = load_theme_packs(&self.paths.themes_dir);
+                let effective = compose_effective_groups(
+                    &self.user_groups,
+                    &config,
+                    &self.desktop_dir,
+                    &self.desktop_state,
+                );
                 self.state.apply(StateEvent::ConfigReloaded {
                     config,
-                    groups,
+                    groups: effective,
                     monitors,
                 })
             }
@@ -284,12 +500,10 @@ pub fn normal_fence_window_options(
     surface: &NormalFenceSurface,
     theme: &ResolvedTheme,
 ) -> WindowOptions {
+    let height = surface.effective_height();
     let bounds = WindowBounds::Windowed(Bounds {
         origin: point(px(surface.geometry.x as f32), px(surface.geometry.y as f32)),
-        size: Size::new(
-            px(surface.geometry.width as f32),
-            px(surface.geometry.height as f32),
-        ),
+        size: Size::new(px(surface.geometry.width as f32), px(height as f32)),
     });
 
     let background = match theme.blur_mode {
@@ -365,10 +579,6 @@ pub fn overlay_board_window_options(
     #[cfg(target_os = "macos")]
     let kind = {
         let _ = use_xdg_fallback;
-        // Use borderless WindowKind::Normal (GPUIWindow) rather than WindowKind::PopUp
-        // (GPUIPanel) because gpui 0.3.0's GPUIPanel::close leaves NSPanels onscreen in
-        // WindowServer; `MacOsWindowBackend::configure_surface` elevates this window to
-        // NSFloatingWindowLevel + CanJoinAllSpaces | FullScreenAuxiliary under Accessory policy.
         WindowKind::Normal
     };
 
@@ -394,7 +604,7 @@ pub fn manager_window_options() -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {
             origin: point(px(140.0), px(120.0)),
-            size: Size::new(px(720.0), px(520.0)),
+            size: Size::new(px(760.0), px(580.0)),
         })),
         focus: true,
         show: true,
@@ -411,14 +621,32 @@ enum RuntimeMessage {
         reply: mpsc::Sender<IpcResponse>,
     },
     Event(StateEvent),
+    ToggleRollUp(String),
     GroupUpdated(FenceGroup),
     AllGroupsReplaced(Vec<FenceGroup>),
+    ConfigUpdated(AppConfig),
+    AppearanceUpdated {
+        palette: Option<WallpaperPalette>,
+        hints: SystemColorHints,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalSurfaceSignature {
+    x: i32,
+    y: i32,
+    width: u32,
+    effective_height: u32,
+    rolled_up: bool,
+    theme: ResolvedTheme,
+    title: String,
+    items_len: usize,
 }
 
 #[derive(Default)]
 struct SurfaceHandles {
-    normal: HashMap<String, AnyWindowHandle>,
-    overlay: Option<(OverlayBoardPlan, AnyWindowHandle)>,
+    normal: HashMap<String, (NormalSurfaceSignature, AnyWindowHandle)>,
+    overlay: Option<(OverlayBoardPlan, ResolvedTheme, AnyWindowHandle)>,
     manager: Option<AnyWindowHandle>,
 }
 
@@ -439,6 +667,15 @@ fn close_window_handle(
     }
 }
 
+fn probe_live_appearance() -> (Option<PathBuf>, Option<WallpaperPalette>, SystemColorHints) {
+    let hints = detect_system_appearance();
+    let wp_path = detect_current_wallpaper(None);
+    let palette = wp_path
+        .as_deref()
+        .and_then(|p| extract_palette_from_image_path(p, hints.is_dark).ok());
+    (wp_path, palette, hints)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn reconcile_surfaces(
     controller: &Arc<Mutex<DaemonController>>,
@@ -450,36 +687,34 @@ fn reconcile_surfaces(
     os: HostOs,
     cx: &mut App,
 ) {
-    let (plan, groups, default_theme, per_group_themes, manager_open, active_theme_name, banner) = {
+    let (
+        plan,
+        groups,
+        user_groups,
+        config,
+        available_themes,
+        wallpaper_palette,
+        default_theme,
+        per_group_themes,
+        manager_open,
+        banner,
+    ) = {
         let ctrl = controller.lock().unwrap();
-        let active_pack = ctrl.active_theme_pack();
-        let default_theme = resolve_theme_with_config(
-            &active_pack,
-            &ctrl.themes,
-            ctrl.state.config(),
-            None,
-        )
-        .unwrap_or_else(|_| {
-            resolve_theme_with_config(
-                &builtin_dark_theme(),
-                &ctrl.themes,
-                ctrl.state.config(),
-                None,
-            )
-            .unwrap()
-        });
         (
             ctrl.current_plan(),
             ctrl.groups().groups.clone(),
-            default_theme,
+            ctrl.user_groups().groups.clone(),
+            ctrl.config().clone(),
+            ctrl.available_theme_names(),
+            ctrl.wallpaper_palette().cloned(),
+            ctrl.resolved_default_theme(),
             ctrl.resolved_themes_by_group(),
             ctrl.manager_open(),
-            active_pack.name,
             ctrl.gnome_pinning_banner().map(ToString::to_string),
         )
     };
 
-    // 1. Reconcile Normal desktop fence windows.
+    // 1. Reconcile Normal desktop fence windows (recreating when Roll-up height, theme, or bounds change).
     let desired_normal: HashSet<String> = plan
         .normal_surfaces
         .iter()
@@ -495,7 +730,7 @@ fn reconcile_surfaces(
             .collect();
         to_remove
             .into_iter()
-            .filter_map(|id| h.normal.remove(&id))
+            .filter_map(|id| h.normal.remove(&id).map(|(_, win)| win))
             .collect()
     };
     for win in stale_normals {
@@ -503,9 +738,6 @@ fn reconcile_surfaces(
     }
 
     for surface in &plan.normal_surfaces {
-        if handles.lock().unwrap().normal.contains_key(&surface.group_id) {
-            continue;
-        }
         let Some(group) = groups.iter().find(|g| g.id == surface.group_id).cloned() else {
             continue;
         };
@@ -513,6 +745,31 @@ fn reconcile_surfaces(
             .get(&group.id)
             .cloned()
             .unwrap_or_else(|| default_theme.clone());
+        let effective_height = surface.effective_height();
+        let sig = NormalSurfaceSignature {
+            x: surface.geometry.x,
+            y: surface.geometry.y,
+            width: surface.geometry.width,
+            effective_height,
+            rolled_up: surface.geometry.rolled_up,
+            theme: theme.clone(),
+            title: group.title.clone(),
+            items_len: group.items.len(),
+        };
+
+        let existing_matches = handles
+            .lock()
+            .unwrap()
+            .normal
+            .get(&surface.group_id)
+            .is_some_and(|(cur_sig, _)| cur_sig == &sig);
+        if existing_matches {
+            continue;
+        }
+        if let Some((_, old_win)) = handles.lock().unwrap().normal.remove(&surface.group_id) {
+            close_window_handle(old_win, backend.as_ref().as_ref(), cx);
+        }
+
         let opts = normal_fence_window_options(surface, &theme);
         let visual = SurfaceVisualOptions {
             opacity: theme.opacity,
@@ -521,7 +778,7 @@ fn reconcile_surfaces(
                 x: surface.geometry.x,
                 y: surface.geometry.y,
                 width: surface.geometry.width,
-                height: surface.geometry.height,
+                height: effective_height,
             }),
         };
         let known = (**known_app_ids).clone();
@@ -541,34 +798,44 @@ fn reconcile_surfaces(
         let on_group_changed = Arc::new(move |updated: &FenceGroup| {
             let _ = tx_changed.send(RuntimeMessage::GroupUpdated(updated.clone()));
         });
+        let tx_rollup = tx.clone();
+        let on_toggle_rollup = Arc::new(move |gid: &str| {
+            let _ = tx_rollup.send(RuntimeMessage::ToggleRollUp(gid.to_string()));
+        });
         let backend_ref = Arc::clone(backend);
         let gid = group.id.clone();
-        let handles_ref = Arc::clone(handles);
+        let handles_for_open = Arc::clone(handles);
+        let sig_for_open = sig.clone();
+        let rolled_up = surface.geometry.rolled_up;
         let tx_degrade = tx.clone();
 
         let open_task = cx.open_window(opts, move |window, cx| {
+            handles_for_open
+                .lock()
+                .unwrap()
+                .normal
+                .insert(gid, (sig_for_open, gpui::Window::window_handle(window)));
             if let Ok(raw) = HasWindowHandle::window_handle(window) {
                 let _ = backend_ref.configure_surface(raw.as_raw(), WindowRole::NormalDesktop, visual);
             }
-            cx.new(|cx| FenceView::new(group, theme, known, Some(on_launch), Some(on_group_changed), cx))
+            cx.new(|cx| {
+                FenceView::new(group, theme, known, Some(on_launch), Some(on_group_changed), cx)
+                    .with_rolled_up(rolled_up)
+                    .with_rollup_callback(Some(on_toggle_rollup))
+            })
         });
 
         cx.spawn(async move |_cx| {
-            match open_task.await {
-                Ok(win_handle) => {
-                    handles_ref.lock().unwrap().normal.insert(gid, win_handle.into());
+            if let Err(err) = open_task.await {
+                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                if err
+                    .downcast_ref::<gpui::layer_shell::LayerShellNotSupportedError>()
+                    .is_some()
+                {
+                    let _ = tx_degrade.send(RuntimeMessage::Event(StateEvent::LayerShellDegraded));
+                    return;
                 }
-                Err(err) => {
-                    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-                    if err
-                        .downcast_ref::<gpui::layer_shell::LayerShellNotSupportedError>()
-                        .is_some()
-                    {
-                        let _ = tx_degrade.send(RuntimeMessage::Event(StateEvent::LayerShellDegraded));
-                        return;
-                    }
-                    let _ = (&err, &tx_degrade);
-                }
+                let _ = (&err, &tx_degrade);
             }
         })
         .detach();
@@ -579,12 +846,12 @@ fn reconcile_surfaces(
         let h = handles.lock().unwrap();
         match (&plan.overlay_board, &h.overlay) {
             (None, None) => false,
-            (Some(want), Some((cur, _))) => want != cur,
+            (Some(want), Some((cur, cur_theme, _))) => want != cur || cur_theme != &default_theme,
             _ => true,
         }
     };
     if needs_overlay_replace {
-        if let Some((_, old_handle)) = handles.lock().unwrap().overlay.take() {
+        if let Some((_, _, old_handle)) = handles.lock().unwrap().overlay.take() {
             close_window_handle(old_handle, backend.as_ref().as_ref(), cx);
         }
         if let Some(board_plan) = plan.overlay_board.clone() {
@@ -597,6 +864,7 @@ fn reconcile_surfaces(
             let all_groups = groups.clone();
             let per_themes = per_group_themes.clone();
             let theme_clone = default_theme.clone();
+            let theme_for_sig = default_theme.clone();
             let known = (**known_app_ids).clone();
             let launch_groups = groups.clone();
             let tx_launch = tx.clone();
@@ -625,12 +893,11 @@ fn reconcile_surfaces(
             let handles_for_open = Arc::clone(handles);
             let plan_for_open = board_plan.clone();
             let open_task = cx.open_window(opts, move |window, cx| {
-                // Register overlay handle synchronously as soon as the window is constructed
-                // so rapid transitions never lose track of a mapped overlay surface.
-                handles_for_open
-                    .lock()
-                    .unwrap()
-                    .overlay = Some((plan_for_open, gpui::Window::window_handle(window)));
+                handles_for_open.lock().unwrap().overlay = Some((
+                    plan_for_open,
+                    theme_for_sig,
+                    gpui::Window::window_handle(window),
+                ));
                 if let Ok(raw) = HasWindowHandle::window_handle(window) {
                     let _ = backend_ref.configure_surface(
                         raw.as_raw(),
@@ -656,36 +923,49 @@ fn reconcile_surfaces(
         }
     }
 
-    // 3. Reconcile Manager window.
+    // 3. Reconcile Manager window (reopen cleanly if user closed it via OS chrome).
+    let manager_alive = handles
+        .lock()
+        .unwrap()
+        .manager
+        .is_some_and(|h| cx.update_window(h, |_, _, _| ()).is_ok());
+    if !manager_alive {
+        handles.lock().unwrap().manager = None;
+    }
+
     if manager_open && handles.lock().unwrap().manager.is_none() {
-        let mgr_groups = groups;
+        let mgr_groups = user_groups;
         let mgr_catalog = (**catalog).clone();
-        let tx_mgr = tx.clone();
-        let on_updated = Arc::new(move |updated: &[FenceGroup]| {
-            let _ = tx_mgr.send(RuntimeMessage::AllGroupsReplaced(updated.to_vec()));
+        let tx_mgr_groups = tx.clone();
+        let on_groups_updated = Arc::new(move |updated: &[FenceGroup]| {
+            let _ = tx_mgr_groups.send(RuntimeMessage::AllGroupsReplaced(updated.to_vec()));
         });
-        let handles_ref = Arc::clone(handles);
-        let open_task = cx.open_window(manager_window_options(), move |_window, cx| {
+        let tx_mgr_cfg = tx.clone();
+        let on_config_updated = Arc::new(move |updated: &AppConfig| {
+            let _ = tx_mgr_cfg.send(RuntimeMessage::ConfigUpdated(updated.clone()));
+        });
+        let handles_for_open = Arc::clone(handles);
+        let open_task = cx.open_window(manager_window_options(), move |window, cx| {
+            handles_for_open.lock().unwrap().manager = Some(gpui::Window::window_handle(window));
             cx.new(|_| {
                 ManagerView::new(
                     mgr_groups,
                     mgr_catalog,
-                    active_theme_name,
+                    config,
+                    available_themes,
+                    wallpaper_palette,
                     banner,
-                    Some(on_updated),
+                    Some(on_groups_updated),
+                    Some(on_config_updated),
                 )
             })
         });
-        cx.spawn(async move |_cx| {
-            if let Ok(win_handle) = open_task.await {
-                handles_ref.lock().unwrap().manager = Some(win_handle.into());
-            }
-        })
-        .detach();
+        open_task.detach();
     }
 }
 
-/// Boot the live GPUI daemon process, spawn IPC + ConfigWatcher bridges, and reconcile surfaces.
+/// Boot the live GPUI daemon process, spawn IPC + ConfigWatcher + appearance watcher bridges,
+/// and reconcile surfaces.
 pub fn run_daemon(paths: ConfigPaths, ipc_listener: IpcListener) {
     let config: AppConfig = match load_toml_or_default(&paths.config_file) {
         Ok(c) => c,
@@ -724,11 +1004,20 @@ pub fn run_daemon(paths: ConfigPaths, ipc_listener: IpcListener) {
     let backend = Arc::new(default_window_backend());
     let connected = backend.list_monitors();
     let capability = backend.layer_shell_capability();
-    let watch_roots = vec![paths.root.clone(), paths.device_dir.clone(), paths.themes_dir.clone()];
+    let watch_roots = vec![
+        paths.root.clone(),
+        paths.device_dir.clone(),
+        paths.themes_dir.clone(),
+    ];
 
-    let controller = Arc::new(Mutex::new(DaemonController::new(
+    let (initial_wp, initial_palette, initial_hints) = probe_live_appearance();
+
+    let mut ctrl = DaemonController::new(
         paths, config, groups, monitors, themes, connected, capability,
-    )));
+    );
+    ctrl.set_adaptive_context(initial_palette, initial_hints.clone());
+
+    let controller = Arc::new(Mutex::new(ctrl));
     let handles = Arc::new(Mutex::new(SurfaceHandles::default()));
 
     let (tx, rx) = mpsc::channel::<RuntimeMessage>();
@@ -737,7 +1026,6 @@ pub fn run_daemon(paths: ConfigPaths, ipc_listener: IpcListener) {
     // IPC listener thread forwards commands to GPUI main loop and awaits exact response.
     let tx_ipc = tx.clone();
     thread::spawn(move || {
-        // Hold `ipc_listener` for daemon lifetime so Drop unlinks the socket on clean quit.
         let listener = ipc_listener;
         loop {
             let result = listener.accept_one(|cmd| {
@@ -784,50 +1072,75 @@ pub fn run_daemon(paths: ConfigPaths, ipc_listener: IpcListener) {
         });
     }
 
+    // Lightweight OS wallpaper & system appearance watcher (polls every 5s, only notifies on change).
+    let tx_appearance = tx.clone();
+    thread::spawn(move || {
+        let mut last_wp = initial_wp;
+        let mut last_hints = initial_hints;
+        loop {
+            thread::sleep(Duration::from_secs(5));
+            let next_hints = detect_system_appearance();
+            let next_wp = detect_current_wallpaper(None);
+            if next_wp != last_wp || next_hints != last_hints {
+                let palette = next_wp
+                    .as_deref()
+                    .and_then(|p| extract_palette_from_image_path(p, next_hints.is_dark).ok());
+                last_wp = next_wp;
+                last_hints = next_hints.clone();
+                if tx_appearance
+                    .send(RuntimeMessage::AppearanceUpdated {
+                        palette,
+                        hints: next_hints,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+    });
+
     gpui_platform::application()
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
-        // Use GPUI's native Accessory activation policy (LSUIElement on macOS) so Cocoa's
-        // GPUIApplication subclass is never bypassed.
-        cx.set_activation_policy(ActivationPolicy::Accessory);
+            cx.set_activation_policy(ActivationPolicy::Accessory);
 
-        reconcile_surfaces(
-            &controller,
-            &handles,
-            &backend,
-            &known_app_ids,
-            &catalog,
-            &tx,
-            os,
-            cx,
-        );
+            reconcile_surfaces(
+                &controller,
+                &handles,
+                &backend,
+                &known_app_ids,
+                &catalog,
+                &tx,
+                os,
+                cx,
+            );
 
-        let controller_loop = Arc::clone(&controller);
-        let handles_loop = Arc::clone(&handles);
-        let backend_loop = Arc::clone(&backend);
-        let known_loop = Arc::clone(&known_app_ids);
-        let catalog_loop = Arc::clone(&catalog);
-        let tx_loop = tx.clone();
-        let rx_loop = Arc::clone(&rx);
+            let controller_loop = Arc::clone(&controller);
+            let handles_loop = Arc::clone(&handles);
+            let backend_loop = Arc::clone(&backend);
+            let known_loop = Arc::clone(&known_app_ids);
+            let catalog_loop = Arc::clone(&catalog);
+            let tx_loop = tx.clone();
+            let rx_loop = Arc::clone(&rx);
 
-        cx.spawn(async move |cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(25))
-                    .await;
+            cx.spawn(async move |cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(25))
+                        .await;
 
-                let mut pending = Vec::new();
-                if let Ok(guard) = rx_loop.lock() {
-                    while let Ok(msg) = guard.try_recv() {
-                        pending.push(msg);
+                    let mut pending = Vec::new();
+                    if let Ok(guard) = rx_loop.lock() {
+                        while let Ok(msg) = guard.try_recv() {
+                            pending.push(msg);
+                        }
                     }
-                }
-                if pending.is_empty() {
-                    continue;
-                }
+                    if pending.is_empty() {
+                        continue;
+                    }
 
-                let should_quit = cx
-                    .update(|cx| {
+                    let should_quit = cx.update(|cx| {
                         let mut quit = false;
                         for msg in pending {
                             match msg {
@@ -842,6 +1155,9 @@ pub fn run_daemon(paths: ConfigPaths, ipc_listener: IpcListener) {
                                 RuntimeMessage::Event(ev) => {
                                     controller_loop.lock().unwrap().apply_event(ev);
                                 }
+                                RuntimeMessage::ToggleRollUp(gid) => {
+                                    let _ = controller_loop.lock().unwrap().toggle_rollup(&gid);
+                                }
                                 RuntimeMessage::GroupUpdated(group) => {
                                     let _ = controller_loop
                                         .lock()
@@ -853,6 +1169,15 @@ pub fn run_daemon(paths: ConfigPaths, ipc_listener: IpcListener) {
                                         .lock()
                                         .unwrap()
                                         .replace_all_groups(groups);
+                                }
+                                RuntimeMessage::ConfigUpdated(cfg) => {
+                                    let _ = controller_loop.lock().unwrap().update_config(cfg);
+                                }
+                                RuntimeMessage::AppearanceUpdated { palette, hints } => {
+                                    controller_loop
+                                        .lock()
+                                        .unwrap()
+                                        .set_adaptive_context(palette, hints);
                                 }
                             }
                         }
@@ -873,11 +1198,11 @@ pub fn run_daemon(paths: ConfigPaths, ipc_listener: IpcListener) {
                         quit
                     });
 
-                if should_quit {
-                    break;
+                    if should_quit {
+                        break;
+                    }
                 }
-            }
-        })
-        .detach();
-    });
+            })
+            .detach();
+        });
 }

@@ -16,9 +16,10 @@ use gpui::{
 
 pub type LaunchCallback = Arc<dyn Fn(&str) + Send + Sync>;
 pub type GroupChangedCallback = Arc<dyn Fn(&FenceGroup) + Send + Sync>;
+pub type RollUpCallback = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Transparent GPUI Fence container with inline name + `#tag` filter, tag chips,
-/// inline tag editor, drag-and-drop import, and missing-target health indicators.
+/// inline tag editor, drag-and-drop import, Roll-up collapse, and missing-target health indicators.
 pub struct FenceView {
     group: FenceGroup,
     theme: ResolvedTheme,
@@ -28,9 +29,11 @@ pub struct FenceView {
     editing_tags_for_item: Option<String>,
     tag_draft: String,
     highlighted: bool,
+    rolled_up: bool,
     focus_handle: FocusHandle,
     on_launch: Option<LaunchCallback>,
     on_group_changed: Option<GroupChangedCallback>,
+    on_toggle_rollup: Option<RollUpCallback>,
 }
 
 impl FenceView {
@@ -51,15 +54,39 @@ impl FenceView {
             editing_tags_for_item: None,
             tag_draft: String::new(),
             highlighted: false,
+            rolled_up: false,
             focus_handle: cx.focus_handle(),
             on_launch,
             on_group_changed,
+            on_toggle_rollup: None,
         }
     }
 
     pub fn with_highlighted(mut self, highlighted: bool) -> Self {
         self.highlighted = highlighted;
         self
+    }
+
+    pub fn with_rolled_up(mut self, rolled_up: bool) -> Self {
+        self.rolled_up = rolled_up;
+        self
+    }
+
+    pub fn with_rollup_callback(mut self, cb: Option<RollUpCallback>) -> Self {
+        self.on_toggle_rollup = cb;
+        self
+    }
+
+    pub fn is_rolled_up(&self) -> bool {
+        self.rolled_up
+    }
+
+    pub fn toggle_rollup(&mut self, cx: &mut Context<Self>) {
+        self.rolled_up = !self.rolled_up;
+        if let Some(ref cb) = self.on_toggle_rollup {
+            cb(&self.group.id);
+        }
+        cx.notify();
     }
 
     pub fn group_id(&self) -> &str {
@@ -273,6 +300,40 @@ impl Render for FenceView {
             GroupVisibility::Hidden => "HIDDEN",
         };
 
+        let title_text = if self.rolled_up {
+            format!("{} ({})", self.group.title, self.group.items.len())
+        } else {
+            self.group.title.clone()
+        };
+
+        let mut header_right = div().flex().items_center().gap(px(8.0));
+        if !visibility_label.is_empty() {
+            header_right = header_right.child(
+                div()
+                    .text_color(rgba(theme.accent.to_u32_rgba()))
+                    .child(visibility_label),
+            );
+        }
+        if self.group.visibility == GroupVisibility::Normal && self.on_toggle_rollup.is_some() {
+            let chevron = if self.rolled_up { "▸" } else { "▾" };
+            header_right = header_right.child(
+                div()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(rgba(theme.tag_chip_bg.to_u32_rgba()))
+                    .text_color(rgba(theme.text_primary.to_u32_rgba()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_rollup(cx);
+                        }),
+                    )
+                    .child(chevron),
+            );
+        }
+
         let header = div()
             .flex()
             .items_center()
@@ -283,13 +344,9 @@ impl Render for FenceView {
             .child(
                 div()
                     .text_color(rgba(theme.text_primary.to_u32_rgba()))
-                    .child(self.group.title.clone()),
+                    .child(title_text),
             )
-            .child(
-                div()
-                    .text_color(rgba(theme.accent.to_u32_rgba()))
-                    .child(visibility_label),
-            );
+            .child(header_right);
 
         let filter_placeholder = if self.filter_text.is_empty() {
             "Filter by name or #tag...".to_string()
@@ -428,9 +485,13 @@ impl Render for FenceView {
             }))
             .border_color(border_col)
             .bg(rgba(theme.surface_bg.to_u32_rgba()))
-            .child(header)
-            .child(filter_bar)
-            .child(tag_row);
+            .child(header);
+
+        if self.rolled_up {
+            return root;
+        }
+
+        root = root.child(filter_bar).child(tag_row);
 
         if let Some(ref editing_id) = self.editing_tags_for_item {
             root = root.child(

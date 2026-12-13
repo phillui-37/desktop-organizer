@@ -1,40 +1,127 @@
 use std::sync::Arc;
 
 use desktop_organizer_core::catalog::CatalogEntry;
+use desktop_organizer_core::config::{AppConfig, BlurMode, ColorMode};
 use desktop_organizer_core::groups::{FenceGroup, GroupItem, GroupVisibility, LaunchTarget};
+use desktop_organizer_theme::palette::WallpaperPalette;
+use desktop_organizer_theme::schema::RgbaColor;
 use gpui::{Context, MouseButton, Window, div, prelude::*, px, rgba};
 
 pub type GroupsUpdatedCallback = Arc<dyn Fn(&[FenceGroup]) + Send + Sync>;
+pub type ConfigUpdatedCallback = Arc<dyn Fn(&AppConfig) + Send + Sync>;
 
-/// Manager & Settings window providing first-run onboarding and a universal control surface
-/// on tray-less desktops such as stock GNOME Wayland.
+fn color_mode_label(mode: ColorMode) -> &'static str {
+    match mode {
+        ColorMode::AutoWallpaper => "Auto Wallpaper",
+        ColorMode::SystemAccent => "System Accent",
+        ColorMode::Static => "Static Theme",
+    }
+}
+
+fn blur_mode_label(mode: BlurMode) -> &'static str {
+    match mode {
+        BlurMode::NativeBlur => "Native Blur",
+        BlurMode::WallpaperCropBlur => "Wallpaper Crop Blur",
+        BlurMode::SolidAlpha => "Solid Alpha",
+    }
+}
+
+fn swatch_hex(c: RgbaColor) -> String {
+    format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)
+}
+
+/// Manager & Settings window providing first-run onboarding, an interactive Theme & Appearance
+/// studio (theme pack, color mode, opacity, blur mode, live wallpaper palette swatches,
+/// opt-in `~/Desktop` Inbox toggle), and universal control on tray-less desktops.
 pub struct ManagerView {
     groups: Vec<FenceGroup>,
     catalog: Vec<CatalogEntry>,
-    active_theme: String,
+    config: AppConfig,
+    available_themes: Vec<String>,
+    wallpaper_palette: Option<WallpaperPalette>,
     gnome_banner: Option<String>,
     on_groups_updated: Option<GroupsUpdatedCallback>,
+    on_config_updated: Option<ConfigUpdatedCallback>,
 }
 
 impl ManagerView {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         groups: Vec<FenceGroup>,
         catalog: Vec<CatalogEntry>,
-        active_theme: String,
+        config: AppConfig,
+        available_themes: Vec<String>,
+        wallpaper_palette: Option<WallpaperPalette>,
         gnome_banner: Option<String>,
         on_groups_updated: Option<GroupsUpdatedCallback>,
+        on_config_updated: Option<ConfigUpdatedCallback>,
     ) -> Self {
+        let themes = if available_themes.is_empty() {
+            vec!["dark".into(), "light".into(), "frosted".into()]
+        } else {
+            available_themes
+        };
         Self {
             groups,
             catalog,
-            active_theme,
+            config,
+            available_themes: themes,
+            wallpaper_palette,
             gnome_banner,
             on_groups_updated,
+            on_config_updated,
         }
     }
 
     pub fn gnome_banner(&self) -> Option<&str> {
         self.gnome_banner.as_deref()
+    }
+
+    pub fn config(&self) -> &AppConfig {
+        &self.config
+    }
+
+    pub fn select_theme(&mut self, theme_name: &str, cx: &mut Context<Self>) {
+        if self.config.theme != theme_name {
+            self.config.theme = theme_name.to_string();
+            self.persist_config();
+            cx.notify();
+        }
+    }
+
+    pub fn cycle_color_mode(&mut self, cx: &mut Context<Self>) {
+        self.config.color_mode = match self.config.color_mode {
+            ColorMode::AutoWallpaper => ColorMode::SystemAccent,
+            ColorMode::SystemAccent => ColorMode::Static,
+            ColorMode::Static => ColorMode::AutoWallpaper,
+        };
+        self.persist_config();
+        cx.notify();
+    }
+
+    pub fn cycle_blur_mode(&mut self, cx: &mut Context<Self>) {
+        self.config.blur_mode = match self.config.blur_mode {
+            BlurMode::NativeBlur => BlurMode::WallpaperCropBlur,
+            BlurMode::WallpaperCropBlur => BlurMode::SolidAlpha,
+            BlurMode::SolidAlpha => BlurMode::NativeBlur,
+        };
+        self.persist_config();
+        cx.notify();
+    }
+
+    pub fn adjust_opacity(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let next = ((self.config.default_opacity + delta).clamp(0.25, 1.0) * 100.0).round() / 100.0;
+        if (next - self.config.default_opacity).abs() > f32::EPSILON {
+            self.config.default_opacity = next;
+            self.persist_config();
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_desktop_inbox(&mut self, cx: &mut Context<Self>) {
+        self.config.desktop_inbox_enabled = !self.config.desktop_inbox_enabled;
+        self.persist_config();
+        cx.notify();
     }
 
     pub fn create_group(&mut self, visibility: GroupVisibility, cx: &mut Context<Self>) {
@@ -93,10 +180,18 @@ impl ManagerView {
             cb(&self.groups);
         }
     }
+
+    fn persist_config(&self) {
+        if let Some(ref cb) = self.on_config_updated {
+            cb(&self.config);
+        }
+    }
 }
 
 impl Render for ManagerView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let opacity_pct = (self.config.default_opacity * 100.0).round() as u32;
+
         let mut root = div()
             .size_full()
             .flex()
@@ -107,7 +202,7 @@ impl Render for ManagerView {
             .text_color(rgba(0xf3f5f8ff))
             .child(format!(
                 "Desktop Organizer Manager — Theme: {} — {} groups — {} discovered apps",
-                self.active_theme,
+                self.config.theme,
                 self.groups.len(),
                 self.catalog.len()
             ));
@@ -122,6 +217,173 @@ impl Render for ManagerView {
                     .child(banner.clone()),
             );
         }
+
+        // Theme & Appearance Studio card.
+        let mut theme_pills = div().flex().flex_wrap().gap(px(8.0)).items_center();
+        for name in &self.available_themes {
+            let is_active = name == &self.config.theme;
+            let name_for_click = name.clone();
+            theme_pills = theme_pills.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(if is_active {
+                        rgba(0x2563ebff)
+                    } else {
+                        rgba(0x2a3342ff)
+                    })
+                    .text_color(rgba(0xf3f5f8ff))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.select_theme(&name_for_click, cx);
+                        }),
+                    )
+                    .child(name.clone()),
+            );
+        }
+
+        let appearance_controls = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(8.0))
+            .items_center()
+            .child(
+                div()
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .bg(rgba(0x2d3748ff))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.cycle_color_mode(cx);
+                        }),
+                    )
+                    .child(format!("Color: {}", color_mode_label(self.config.color_mode))),
+            )
+            .child(
+                div()
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .bg(rgba(0x2d3748ff))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.cycle_blur_mode(cx);
+                        }),
+                    )
+                    .child(format!("Blur: {}", blur_mode_label(self.config.blur_mode))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(rgba(0x2d3748ff))
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .rounded(px(4.0))
+                            .bg(rgba(0x1f2937ff))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.adjust_opacity(-0.05, cx);
+                                }),
+                            )
+                            .child("-"),
+                    )
+                    .child(format!("Opacity: {opacity_pct}%"))
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .rounded(px(4.0))
+                            .bg(rgba(0x1f2937ff))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.adjust_opacity(0.05, cx);
+                                }),
+                            )
+                            .child("+"),
+                    ),
+            )
+            .child(
+                div()
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .bg(if self.config.desktop_inbox_enabled {
+                        rgba(0x0f766eff)
+                    } else {
+                        rgba(0x2d3748ff)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.toggle_desktop_inbox(cx);
+                        }),
+                    )
+                    .child(format!(
+                        "Desktop Inbox: {}",
+                        if self.config.desktop_inbox_enabled {
+                            "ON"
+                        } else {
+                            "OFF"
+                        }
+                    )),
+            );
+
+        let mut studio_card = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .p(px(12.0))
+            .rounded(px(8.0))
+            .bg(rgba(0x1b2230ff))
+            .child("Theme & Appearance Studio")
+            .child(theme_pills)
+            .child(appearance_controls);
+
+        if let Some(ref palette) = self.wallpaper_palette {
+            let swatches = [
+                ("Surface", palette.surface),
+                ("Header", palette.header),
+                ("Accent", palette.accent),
+                ("Border", palette.border),
+                ("Text", palette.on_surface),
+            ];
+            let mut row = div().flex().flex_wrap().gap(px(8.0)).items_center();
+            for (label, color) in swatches {
+                row = row.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(6.0))
+                        .bg(rgba(0x111827ff))
+                        .child(
+                            div()
+                                .w(px(12.0))
+                                .h(px(12.0))
+                                .rounded(px(3.0))
+                                .bg(rgba(color.with_alpha_f32(1.0).to_u32_rgba())),
+                        )
+                        .child(format!("{label} {}", swatch_hex(color))),
+                );
+            }
+            studio_card = studio_card.child(row);
+        }
+
+        root = root.child(studio_card);
 
         let actions = div()
             .flex()
