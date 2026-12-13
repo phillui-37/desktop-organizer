@@ -18,9 +18,9 @@
 
 ## Tasks
 
-- [ ] **Task P3-1:** Fence drag-move & resize geometry state (`StateEvent::UpdateGeometry`, `IpcCommand::MoveResize`, CLI `move-resize`, 10px grid snap) + interactive drag/resize handles in `FenceView`.
-- [ ] **Task P3-2:** Cross-platform App Icon resolver (`crates/core/src/icons.rs`), icon/monogram rendering in `FenceView`, and Quick-Add app catalog picker in `ManagerView`.
-- [ ] **Task P3-3:** Live `WallpaperCropBlur` backdrop rendering via `gpui::RenderImage` in `FenceView` + `DaemonController` wallpaper image cache.
-- [ ] **Task P3-4:** Accelerator parser & native Global Hotkey backends (X11 `grab_key`, macOS `HIToolbox` `RegisterEventHotKey`, Wayland portal fallback) wired into `run_daemon`.
-- [ ] **Task P3-5:** X11 ICCCM `WithdrawWindow` sync fix (`crates/platform/src/linux_x11.rs`) + opt-in GNOME Shell extension (`extensions/gnome-shell/`).
-- [ ] **Task P3-6:** Packaging templates (`packaging/` systemd/desktop/LaunchAgent + `README.md`), independent Phase 3 review, and 3-OS live verification.
+- [x] **Task P3-1:** Fence drag-move & resize geometry state (`StateEvent::UpdateGeometry`, `IpcCommand::MoveResize`, CLI `move-resize`, 10px grid snap) + interactive drag/resize handles in `FenceView`.
+- [x] **Task P3-2:** Cross-platform App Icon resolver (`crates/core/src/icons.rs`), icon/monogram rendering in `FenceView`, and Quick-Add app catalog picker in `ManagerView`.
+- [x] **Task P3-3:** Live `WallpaperCropBlur` backdrop rendering via `gpui::RenderImage` in `FenceView` + `DaemonController` wallpaper image cache.
+- [x] **Task P3-4:** Accelerator parser & native Global Hotkey backends (X11 `grab_key`, macOS `HIToolbox` `RegisterEventHotKey`, Wayland portal fallback) wired into `run_daemon`.
+- [x] **Task P3-5:** X11 ICCCM `WithdrawWindow` sync fix (`crates/platform/src/linux_x11.rs`) + opt-in GNOME Shell extension (`extensions/gnome-shell/`).
+- [x] **Task P3-6:** Packaging templates (`packaging/` systemd/desktop/LaunchAgent + `README.md`), independent Phase 3 review, and 3-OS live verification.

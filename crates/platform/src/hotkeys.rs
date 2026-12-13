@@ -149,7 +149,7 @@ pub struct HotkeyRuntime {
     #[cfg(target_os = "linux")]
     x11_thread: Option<std::thread::JoinHandle<()>>,
     #[cfg(target_os = "macos")]
-    macos_guard: Option<macos_carbon::CarbonHotkeyGuard>,
+    _macos_guard: Option<macos_carbon::CarbonHotkeyGuard>,
 }
 
 impl Default for HotkeyRuntime {
@@ -160,7 +160,7 @@ impl Default for HotkeyRuntime {
             #[cfg(target_os = "linux")]
             x11_thread: None,
             #[cfg(target_os = "macos")]
-            macos_guard: None,
+            _macos_guard: None,
         }
     }
 }
@@ -235,7 +235,7 @@ pub fn start_hotkey_listener(
     {
         let (mac_results, guard) = macos_carbon::start(valid, on_trigger);
         results.extend(mac_results);
-        return (results, HotkeyRuntime { macos_guard: guard });
+        return (results, HotkeyRuntime { _macos_guard: guard });
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
