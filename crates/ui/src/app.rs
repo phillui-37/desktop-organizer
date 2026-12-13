@@ -709,7 +709,7 @@ pub fn manager_window_options() -> WindowOptions {
         show: true,
         kind: WindowKind::Normal,
         window_background: WindowBackgroundAppearance::Opaque,
-        app_id: Some("desktop-organizer".into()),
+        app_id: Some("desktop-organizer-manager".into()),
         ..Default::default()
     }
 }
