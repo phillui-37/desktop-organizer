@@ -1,43 +1,56 @@
-# desktop-organizer
+# Desktop Organizer
 
-Cleanroom, open-source (Apache-2.0) desktop navigation portal for **macOS** and **Linux** (GTK and Qt desktops across Wayland and X11), inspired by Stardock Fences and built in Rust with Zed's **GPUI (`0.3.0`)**.
+Cleanroom, open-source (**Apache-2.0**) Stardock Fences alternative for **macOS and Linux** (GTK & Qt desktops across Wayland and X11), built in Rust on Zed's GPU-accelerated **GPUI (`0.3.0`)**.
 
-## Highlights (Phase 1 MVP)
+## Highlights
 
-- **Usage-based virtual groups (Fences):** Organize installed apps (`.app`, `.desktop`), portable executables / AppImages / scripts, folders, and URLs without manual symlink folders or OS registration.
-- **Per-group inline filtering & user tags:** Filter instantly by shortcut name and user-authored `#tag` tokens (AND semantics, CJK/Unicode-safe, clickable tag chips).
-- **Three visibility modes:**
-  - **Normal** desktop-pinned fences (`wlr-layer-shell` `Layer::Bottom` on Wayland, EWMH desktop hints on X11, `kCGDesktopIconWindowLevel` on macOS).
-  - **Peek** unified translucent overlay board on the active monitor (including groups from disconnected monitors and GNOME Wayland fallback).
-  - **Hidden groups** (`visibility = "hidden"`), unmapped by default and revealed only via hotkeys or CLI triggers.
-- **Transparency & custom TOML themes:** Per-theme and per-group opacity/blur configuration with live reload.
-- **Dotfiles-friendly by-device config:** Shareable `config.toml` + `themes/*.toml` paired with per-device `groups.toml` + `monitors.toml`.
+- **Usage-Based Virtual Fences:** Group installed apps (`.app`, `.desktop`), portable binaries/AppImages/scripts, folders, and URLs without manual symlink folders or OS installation.
+- **Per-Group Filtering & User Tags:** Inline filter bar matching shortcut names (substring + Unicode/CJK subsequence) and user-authored `#tag` tokens (logical AND), clickable tag chips, and right-click inline tag editor.
+- **Three Visibility Modes:**
+  - **Normal:** Desktop-pinned fences at saved per-monitor coordinates (`kCGDesktopIconWindowLevel` on macOS, `wlr-layer-shell` `Layer::Bottom` on Wayland, EWMH `_NET_WM_WINDOW_TYPE_DESKTOP` on X11, plus an optional [GNOME Shell extension](extensions/gnome-shell/README.md) for stock GNOME Wayland).
+  - **Peek:** Single translucent overlay board on the active monitor showing all Normal groups (including groups assigned to disconnected monitors).
+  - **Hidden (`visibility = "hidden"`):** Zero window surface when inactive; revealed on-demand only via hotkey or CLI.
+- **Wallpaper-Adaptive Visuals & Custom Themes:** Perceptual Oklab wallpaper palette extraction with WCAG AA contrast clamping (`>= 4.5:1` primary text, `>= 3.0:1` chrome), `wallpaper.*` / `system.accent` / `mix(...)` expressions, transparency, `NativeBlur` / `WallpaperCropBlur` / `SolidAlpha`, and built-in `dark`, `light`, `frosted` themes + custom `themes/*.toml`.
+- **Classic Fences Ergonomics:** Drag-move and corner resize with 10px grid snapping, Roll-up to a `42px` titlebar (`▾`/`▸`) preserving original height, and an opt-in non-destructive runtime-projected `~/Desktop` Inbox (`desktop-state.toml`, never polluting `groups.toml`).
+- **Git / Dotfiles-Friendly TOML:** Shareable `config.toml` + `themes/*.toml` cleanly separated from per-device `groups.toml`, `monitors.toml`, and `desktop-state.toml` (`DESKTOP_ORGANIZER_DEVICE` or `device_profile`).
 
-## Quick Start
+## Build & Run
 
-Requires Rust `>= 1.95` (or nightly; verified on `rustc 1.102.0-nightly`).
+Requires Rust **>= 1.95** (Edition 2024).
 
 ```bash
-# Run full workspace tests (core, theme, platform, cli, and headless GPUI UI tests)
-cargo +nightly test --workspace
-
-# Run the daemon (single-instance; re-running opens the Manager window)
-cargo +nightly run -p desktop-organizer-ui --bin desktop-organizer-daemon
-
-# Trigger actions via CLI (ideal for Wayland compositor keybinds)
-cargo +nightly run -p desktop-organizer-cli -- toggle-peek
-cargo +nightly run -p desktop-organizer-cli -- toggle-hidden-all
-cargo +nightly run -p desktop-organizer-cli -- toggle-group <group_id>
-cargo +nightly run -p desktop-organizer-cli -- toggle-desktop
-cargo +nightly run -p desktop-organizer-cli -- open-manager
+cargo test --workspace
+cargo build --release --bins
 ```
 
-## Documentation
+Start the background daemon and control it via the thin CLI:
 
-- [Design Specification](docs/superpowers/specs/2026-12-13-desktop-organizer-design.md)
-- [Phase 0 Spike Report](docs/superpowers/specs/2026-12-13-phase-0-spike-report.md)
-- [Phase 0 + Phase 1 Implementation Plan](docs/superpowers/plans/2026-12-13-phase-0-1-mvp.md)
+```bash
+desktop-organizer-daemon &
+desktop-organizer open-manager
+desktop-organizer toggle-peek
+desktop-organizer toggle-group vault
+desktop-organizer toggle-hidden-all
+desktop-organizer toggle-rollup dev
+desktop-organizer move-resize dev 80 90 360 300
+desktop-organizer toggle-desktop
+desktop-organizer reload
+desktop-organizer quit
+```
+
+## Configuration Layout
+
+- **macOS:** `~/Library/Application Support/desktop-organizer/` (or `$XDG_CONFIG_HOME/desktop-organizer/`)
+- **Linux:** `~/.config/desktop-organizer/` (or `$XDG_CONFIG_HOME/desktop-organizer/`)
+- Override root with `DESKTOP_ORGANIZER_CONFIG_DIR`; isolate per-machine layouts with `DESKTOP_ORGANIZER_DEVICE=<name>` or `device_profile = "<name>"` in `config.toml`.
+
+## Autostart & Packaging
+
+- **Linux systemd user service:** `packaging/linux/desktop-organizer.service`
+- **Linux XDG autostart desktop entry:** `packaging/linux/desktop-organizer.desktop`
+- **macOS LaunchAgent:** `packaging/macos/org.desktoporganizer.daemon.plist`
+- **Optional GNOME 45–48 Wayland pinning helper:** `extensions/gnome-shell/desktop-organizer@desktop-organizer.org/`
 
 ## License
 
-Apache-2.0 — see [LICENSE](LICENSE).
+Licensed under the [Apache License, Version 2.0](LICENSE).

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Desktop Organizer
+Comment=Usage-based desktop fences, per-group tags, and hidden hotkey overlays
+Exec=desktop-organizer-daemon
+Terminal=false
+Categories=Utility;DesktopSettings;
+StartupNotify=false
+X-GNOME-Autostart-enabled=true
