@@ -270,6 +270,17 @@ impl DaemonController {
     }
 }
 
+fn is_wayland_session() -> bool {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        std::env::var_os("WAYLAND_DISPLAY").is_some()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        false
+    }
+}
+
 pub fn normal_fence_window_options(
     surface: &NormalFenceSurface,
     theme: &ResolvedTheme,
@@ -290,19 +301,23 @@ pub fn normal_fence_window_options(
     };
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    let kind = WindowKind::LayerShell(gpui::layer_shell::LayerShellOptions {
-        namespace: format!("desktop-organizer-fence-{}", surface.group_id),
-        layer: gpui::layer_shell::Layer::Bottom,
-        anchor: gpui::layer_shell::Anchor::TOP | gpui::layer_shell::Anchor::LEFT,
-        margin: Some((
-            px(surface.geometry.y as f32),
-            px(0.0),
-            px(0.0),
-            px(surface.geometry.x as f32),
-        )),
-        keyboard_interactivity: gpui::layer_shell::KeyboardInteractivity::OnDemand,
-        ..Default::default()
-    });
+    let kind = if is_wayland_session() {
+        WindowKind::LayerShell(gpui::layer_shell::LayerShellOptions {
+            namespace: format!("desktop-organizer-fence-{}", surface.group_id),
+            layer: gpui::layer_shell::Layer::Bottom,
+            anchor: gpui::layer_shell::Anchor::TOP | gpui::layer_shell::Anchor::LEFT,
+            margin: Some((
+                px(surface.geometry.y as f32),
+                px(0.0),
+                px(0.0),
+                px(surface.geometry.x as f32),
+            )),
+            keyboard_interactivity: gpui::layer_shell::KeyboardInteractivity::OnDemand,
+            ..Default::default()
+        })
+    } else {
+        WindowKind::Normal
+    };
 
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
     let kind = WindowKind::Normal;
@@ -336,7 +351,7 @@ pub fn overlay_board_window_options(
     };
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    let kind = if use_xdg_fallback {
+    let kind = if use_xdg_fallback || !is_wayland_session() {
         WindowKind::Floating
     } else {
         WindowKind::LayerShell(gpui::layer_shell::LayerShellOptions {
@@ -403,12 +418,16 @@ fn close_window_handle(
     backend: &dyn DesktopWindowBackend,
     cx: &mut App,
 ) {
-    let _ = cx.update_window(handle, |_, window, _| {
+    if let Err(err) = cx.update_window(handle, |_, window, _| {
         if let Ok(raw) = HasWindowHandle::window_handle(window) {
-            let _ = backend.unmap_surface(raw.as_raw());
+            if let Err(unmap_err) = backend.unmap_surface(raw.as_raw()) {
+                eprintln!("desktop-organizer: unmap_surface error: {unmap_err}");
+            }
         }
         window.remove_window();
-    });
+    }) {
+        eprintln!("desktop-organizer: close_window_handle failed: {err:#}");
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -587,9 +606,15 @@ fn reconcile_surfaces(
                 let _ = tx_dismiss.send(RuntimeMessage::Event(StateEvent::DismissOverlay));
             });
             let backend_ref = Arc::clone(backend);
-            let handles_ref = Arc::clone(handles);
-            let plan_for_store = board_plan.clone();
+            let handles_for_open = Arc::clone(handles);
+            let plan_for_open = board_plan.clone();
             let open_task = cx.open_window(opts, move |window, cx| {
+                // Register overlay handle synchronously as soon as the window is constructed
+                // so rapid transitions never lose track of a mapped overlay surface.
+                handles_for_open
+                    .lock()
+                    .unwrap()
+                    .overlay = Some((plan_for_open, gpui::Window::window_handle(window)));
                 if let Ok(raw) = HasWindowHandle::window_handle(window) {
                     let _ = backend_ref.configure_surface(
                         raw.as_raw(),
@@ -611,15 +636,7 @@ fn reconcile_surfaces(
                     )
                 })
             });
-            cx.spawn(async move |_cx| {
-                if let Ok(win_handle) = open_task.await {
-                    handles_ref
-                        .lock()
-                        .unwrap()
-                        .overlay = Some((plan_for_store, win_handle.into()));
-                }
-            })
-            .detach();
+            open_task.detach();
         }
     }
 

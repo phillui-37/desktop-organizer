@@ -88,9 +88,17 @@ impl DesktopWindowBackend for LinuxX11Backend {
                 let sticky = intern(&conn, b"_NET_WM_STATE_STICKY")?;
                 let skip_taskbar = intern(&conn, b"_NET_WM_STATE_SKIP_TASKBAR")?;
                 let skip_pager = intern(&conn, b"_NET_WM_STATE_SKIP_PAGER")?;
+                let motif_hints = intern(&conn, b"_MOTIF_WM_HINTS")?;
 
-                // GPUI maps windows before invoking the open_window callback; withdraw, apply
-                // desktop window type + state hints, then remap so EWMH WMs honor them.
+                // Strip window decorations (_MOTIF_WM_HINTS flags=2, decorations=0), apply
+                // desktop window type + state hints, and emit EWMH ClientMessage state adds.
+                let _ = conn.change_property32(
+                    PropMode::REPLACE,
+                    x_win,
+                    motif_hints,
+                    motif_hints,
+                    &[2, 0, 0, 0, 0],
+                );
                 let _ = conn.unmap_window(x_win);
                 conn.change_property32(
                     PropMode::REPLACE,
