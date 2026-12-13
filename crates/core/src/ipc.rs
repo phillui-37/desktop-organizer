@@ -17,6 +17,13 @@ pub enum IpcCommand {
     ToggleGroup { id: String },
     ToggleDesktop,
     ToggleRollUp { id: String },
+    MoveResize {
+        id: String,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    },
     OpenManager,
     ReloadConfig,
     Ping,

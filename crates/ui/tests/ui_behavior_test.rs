@@ -407,6 +407,36 @@ fn fence_view_rollup_toggles_and_persists_monitors_preserving_height(cx: &mut Te
     let saved = &persisted.monitors["DP-1"]["dev"];
     assert!(saved.rolled_up);
     assert_eq!(saved.height, 320);
+
+    // Drag-move + resize persist snapped coordinates to monitors.toml while preserving rolled_up.
+    let ctrl_geom = Arc::clone(&ctrl);
+    let win2 = cx.add_window(|_, cx| {
+        FenceView::new(
+            sample_group("dev", GroupVisibility::Normal),
+            ctrl.lock().unwrap().resolved_theme_for_group("dev"),
+            HashSet::new(),
+            None,
+            None,
+            cx,
+        )
+        .with_geometry(80, 90, 340, 320)
+        .with_geometry_callback(Some(Arc::new(move |gid, x, y, w, h| {
+            ctrl_geom
+                .lock()
+                .unwrap()
+                .update_geometry(gid, x, y, w, h)
+                .unwrap();
+        })))
+    });
+    win2.update(cx, |view, _, cx| {
+        view.apply_drag_delta(43, 28, cx);
+        view.apply_resize_delta(62, -20, cx);
+    })
+    .unwrap();
+    let after_move: MonitorsFile = load_toml(&paths.monitors_file).unwrap();
+    let moved = &after_move.monitors["DP-1"]["dev"];
+    assert_eq!((moved.x, moved.y, moved.width, moved.height), (120, 120, 400, 300));
+    assert!(moved.rolled_up);
 }
 
 #[gpui::test]

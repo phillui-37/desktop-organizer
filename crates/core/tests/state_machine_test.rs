@@ -354,4 +354,24 @@ fn toggle_rollup_collapses_effective_height_and_preserves_original_height() {
         after_roll.normal_surfaces[1].geometry.x, before_b_x,
         "sibling unplaced fence must keep its x position when another fence rolls up"
     );
+
+    // UpdateGeometry snaps to 10px grid, clamps minimum size, and preserves sibling positions.
+    let moved = unplaced.apply(StateEvent::UpdateGeometry {
+        group_id: "a".into(),
+        x: 123,
+        y: 87,
+        width: 150,
+        height: 95,
+    });
+    assert_eq!(moved.normal_surfaces[0].geometry.x, 120);
+    assert_eq!(moved.normal_surfaces[0].geometry.y, 90);
+    assert_eq!(
+        moved.normal_surfaces[0].geometry.width,
+        desktop_organizer_core::state::MIN_FENCE_WIDTH
+    );
+    assert_eq!(
+        moved.normal_surfaces[0].geometry.height,
+        desktop_organizer_core::state::MIN_FENCE_HEIGHT
+    );
+    assert_eq!(moved.normal_surfaces[1].geometry.x, before_b_x);
 }

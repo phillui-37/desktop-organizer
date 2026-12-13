@@ -8,19 +8,28 @@ use desktop_organizer_core::groups::{
     FenceGroup, GroupVisibility, TargetHealth, evaluate_target_health,
 };
 use desktop_organizer_core::inbox::DESKTOP_INBOX_GROUP_ID;
+use desktop_organizer_core::state::{MIN_FENCE_HEIGHT, MIN_FENCE_WIDTH};
 use desktop_organizer_core::tags::{add_tag, collect_group_tags, remove_tag};
 use desktop_organizer_theme::resolve::ResolvedTheme;
 use gpui::{
-    Context, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton, Window, div, prelude::*, px,
-    rgba,
+    Context, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
+    Window, div, prelude::*, px, rgba,
 };
 
 pub type LaunchCallback = Arc<dyn Fn(&str) + Send + Sync>;
 pub type GroupChangedCallback = Arc<dyn Fn(&FenceGroup) + Send + Sync>;
 pub type RollUpCallback = Arc<dyn Fn(&str) + Send + Sync>;
+pub type GeometryChangedCallback = Arc<dyn Fn(&str, i32, i32, u32, u32) + Send + Sync>;
+
+#[derive(Copy, Clone, Debug)]
+enum DragMode {
+    Move { start_x: f32, start_y: f32 },
+    Resize { start_x: f32, start_y: f32 },
+}
 
 /// Transparent GPUI Fence container with inline name + `#tag` filter, tag chips,
-/// inline tag editor, drag-and-drop import, Roll-up collapse, and missing-target health indicators.
+/// inline tag editor, drag-and-drop import, drag-move/resize, Roll-up collapse,
+/// and missing-target health indicators.
 pub struct FenceView {
     group: FenceGroup,
     theme: ResolvedTheme,
@@ -31,10 +40,13 @@ pub struct FenceView {
     tag_draft: String,
     highlighted: bool,
     rolled_up: bool,
+    geometry: (i32, i32, u32, u32),
+    drag_mode: Option<DragMode>,
     focus_handle: FocusHandle,
     on_launch: Option<LaunchCallback>,
     on_group_changed: Option<GroupChangedCallback>,
     on_toggle_rollup: Option<RollUpCallback>,
+    on_geometry_changed: Option<GeometryChangedCallback>,
 }
 
 impl FenceView {
@@ -56,10 +68,13 @@ impl FenceView {
             tag_draft: String::new(),
             highlighted: false,
             rolled_up: false,
+            geometry: (48, 48, 340, 280),
+            drag_mode: None,
             focus_handle: cx.focus_handle(),
             on_launch,
             on_group_changed,
             on_toggle_rollup: None,
+            on_geometry_changed: None,
         }
     }
 
@@ -76,6 +91,50 @@ impl FenceView {
     pub fn with_rollup_callback(mut self, cb: Option<RollUpCallback>) -> Self {
         self.on_toggle_rollup = cb;
         self
+    }
+
+    pub fn with_geometry(mut self, x: i32, y: i32, width: u32, height: u32) -> Self {
+        self.geometry = (x, y, width, height);
+        self
+    }
+
+    pub fn with_geometry_callback(mut self, cb: Option<GeometryChangedCallback>) -> Self {
+        self.on_geometry_changed = cb;
+        self
+    }
+
+    pub fn geometry(&self) -> (i32, i32, u32, u32) {
+        self.geometry
+    }
+
+    /// Apply a drag-move delta `(dx, dy)` and emit `on_geometry_changed`.
+    pub fn apply_drag_delta(&mut self, dx: i32, dy: i32, cx: &mut Context<Self>) {
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        let (x, y, w, h) = self.geometry;
+        let nx = x + dx;
+        let ny = y + dy;
+        self.geometry = (nx, ny, w, h);
+        if let Some(ref cb) = self.on_geometry_changed {
+            cb(&self.group.id, nx, ny, w, h);
+        }
+        cx.notify();
+    }
+
+    /// Apply a resize delta `(dw, dh)` (clamped to minimum bounds) and emit `on_geometry_changed`.
+    pub fn apply_resize_delta(&mut self, dw: i32, dh: i32, cx: &mut Context<Self>) {
+        if dw == 0 && dh == 0 {
+            return;
+        }
+        let (x, y, w, h) = self.geometry;
+        let nw = (w as i32 + dw).max(MIN_FENCE_WIDTH as i32) as u32;
+        let nh = (h as i32 + dh).max(MIN_FENCE_HEIGHT as i32) as u32;
+        self.geometry = (x, y, nw, nh);
+        if let Some(ref cb) = self.on_geometry_changed {
+            cb(&self.group.id, x, y, nw, nh);
+        }
+        cx.notify();
     }
 
     pub fn is_rolled_up(&self) -> bool {
@@ -339,7 +398,7 @@ impl Render for FenceView {
             );
         }
 
-        let header = div()
+        let mut header = div()
             .flex()
             .items_center()
             .justify_between()
@@ -352,6 +411,20 @@ impl Render for FenceView {
                     .child(title_text),
             )
             .child(header_right);
+
+        if self.on_geometry_changed.is_some() {
+            header = header.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&this.focus_handle, cx);
+                    this.drag_mode = Some(DragMode::Move {
+                        start_x: f32::from(ev.position.x),
+                        start_y: f32::from(ev.position.y),
+                    });
+                }),
+            );
+        }
 
         let filter_placeholder = if self.filter_text.is_empty() {
             "Filter by name or #tag...".to_string()
@@ -476,12 +549,40 @@ impl Render for FenceView {
                     window.focus(&this.focus_handle, cx);
                 }),
             )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseUpEvent, _window, cx| {
+                    let Some(mode) = this.drag_mode.take() else {
+                        return;
+                    };
+                    let end_x = f32::from(ev.position.x);
+                    let end_y = f32::from(ev.position.y);
+                    match mode {
+                        DragMode::Move { start_x, start_y } => {
+                            let dx = (end_x - start_x).round() as i32;
+                            let dy = (end_y - start_y).round() as i32;
+                            if dx.abs() >= 4 || dy.abs() >= 4 {
+                                this.apply_drag_delta(dx, dy, cx);
+                            }
+                        }
+                        DragMode::Resize { start_x, start_y } => {
+                            let dw = (end_x - start_x).round() as i32;
+                            let dh = (end_y - start_y).round() as i32;
+                            if dw.abs() >= 4 || dh.abs() >= 4 {
+                                this.apply_resize_delta(dw, dh, cx);
+                            }
+                        }
+                    }
+                }),
+            )
             .on_drop(cx.listener(|this, dropped: &ExternalPaths, _window, cx| {
                 this.handle_dropped_paths(dropped.paths(), cx);
             }))
+            .relative()
             .size_full()
             .flex()
             .flex_col()
+            .overflow_hidden()
             .rounded(px(theme.corner_radius))
             .border(px(if self.highlighted {
                 (theme.border_width + 1.0).max(2.0)
@@ -512,6 +613,31 @@ impl Render for FenceView {
             );
         }
 
-        root.child(grid)
+        root = root.child(grid);
+
+        if self.on_geometry_changed.is_some() {
+            root = root.child(
+                div()
+                    .absolute()
+                    .right(px(4.0))
+                    .bottom(px(2.0))
+                    .px(px(4.0))
+                    .text_color(rgba(theme.text_muted.to_u32_rgba()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            window.focus(&this.focus_handle, cx);
+                            this.drag_mode = Some(DragMode::Resize {
+                                start_x: f32::from(ev.position.x),
+                                start_y: f32::from(ev.position.y),
+                            });
+                        }),
+                    )
+                    .child("⌟"),
+            );
+        }
+
+        root
     }
 }

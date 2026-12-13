@@ -267,6 +267,26 @@ impl DaemonController {
         Ok(plan)
     }
 
+    pub fn update_geometry(
+        &mut self,
+        group_id: &str,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    ) -> Result<SurfacePlan, String> {
+        let plan = self.state.apply(StateEvent::UpdateGeometry {
+            group_id: group_id.to_string(),
+            x,
+            y,
+            width,
+            height,
+        });
+        save_toml_atomic(&self.paths.monitors_file, self.state.monitors())
+            .map_err(|e| e.to_string())?;
+        Ok(plan)
+    }
+
     pub fn gnome_pinning_banner(&self) -> Option<&'static str> {
         if self.state.plan().desktop_pinning_degraded {
             Some(GNOME_WAYLAND_DEGRADED_BANNER)
@@ -428,6 +448,18 @@ impl DaemonController {
             IpcCommand::ToggleGroup { id } => self.state.apply(StateEvent::ToggleGroup(id)),
             IpcCommand::ToggleDesktop => self.state.apply(StateEvent::ToggleDesktop),
             IpcCommand::ToggleRollUp { id } => match self.toggle_rollup(&id) {
+                Ok(plan) => plan,
+                Err(message) => {
+                    return (IpcResponse::Error { message }, self.state.plan());
+                }
+            },
+            IpcCommand::MoveResize {
+                id,
+                x,
+                y,
+                width,
+                height,
+            } => match self.update_geometry(&id, x, y, width, height) {
                 Ok(plan) => plan,
                 Err(message) => {
                     return (IpcResponse::Error { message }, self.state.plan());
@@ -653,6 +685,13 @@ enum RuntimeMessage {
     },
     Event(StateEvent),
     ToggleRollUp(String),
+    GeometryUpdated {
+        group_id: String,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    },
     GroupUpdated(FenceGroup),
     AllGroupsReplaced(Vec<FenceGroup>),
     ConfigUpdated(AppConfig),
@@ -833,6 +872,22 @@ fn reconcile_surfaces(
         let on_toggle_rollup = Arc::new(move |gid: &str| {
             let _ = tx_rollup.send(RuntimeMessage::ToggleRollUp(gid.to_string()));
         });
+        let tx_geom = tx.clone();
+        let on_geometry_changed = Arc::new(move |gid: &str, x: i32, y: i32, w: u32, h: u32| {
+            let _ = tx_geom.send(RuntimeMessage::GeometryUpdated {
+                group_id: gid.to_string(),
+                x,
+                y,
+                width: w,
+                height: h,
+            });
+        });
+        let geom_tuple = (
+            surface.geometry.x,
+            surface.geometry.y,
+            surface.geometry.width,
+            surface.geometry.height,
+        );
         let backend_ref = Arc::clone(backend);
         let gid = group.id.clone();
         let handles_for_open = Arc::clone(handles);
@@ -853,6 +908,8 @@ fn reconcile_surfaces(
                 FenceView::new(group, theme, known, Some(on_launch), Some(on_group_changed), cx)
                     .with_rolled_up(rolled_up)
                     .with_rollup_callback(Some(on_toggle_rollup))
+                    .with_geometry(geom_tuple.0, geom_tuple.1, geom_tuple.2, geom_tuple.3)
+                    .with_geometry_callback(Some(on_geometry_changed))
             })
         });
 
@@ -1253,6 +1310,17 @@ pub fn run_daemon(paths: ConfigPaths, ipc_listener: IpcListener) {
                                 }
                                 RuntimeMessage::ToggleRollUp(gid) => {
                                     let _ = controller_loop.lock().unwrap().toggle_rollup(&gid);
+                                }
+                                RuntimeMessage::GeometryUpdated {
+                                    group_id,
+                                    x,
+                                    y,
+                                    width,
+                                    height,
+                                } => {
+                                    let _ = controller_loop.lock().unwrap().update_geometry(
+                                        &group_id, x, y, width, height,
+                                    );
                                 }
                                 RuntimeMessage::GroupUpdated(group) => {
                                     let _ = controller_loop

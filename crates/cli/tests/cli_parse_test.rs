@@ -25,6 +25,16 @@ fn cli_parses_all_subcommands_and_rejects_missing_group_id() {
         IpcCommand::ToggleRollUp { id: "dev".into() }
     );
     assert_eq!(
+        parse_cli_args(&args(&["move-resize", "dev", "120", "80", "400", "320"])).unwrap(),
+        IpcCommand::MoveResize {
+            id: "dev".into(),
+            x: 120,
+            y: 80,
+            width: 400,
+            height: 320,
+        }
+    );
+    assert_eq!(
         parse_cli_args(&args(&["open-manager"])).unwrap(),
         IpcCommand::OpenManager
     );
@@ -36,6 +46,7 @@ fn cli_parses_all_subcommands_and_rejects_missing_group_id() {
 
     assert!(parse_cli_args(&args(&["toggle-group"])).is_err());
     assert!(parse_cli_args(&args(&["toggle-rollup"])).is_err());
+    assert!(parse_cli_args(&args(&["move-resize", "dev", "10"])).is_err());
     assert!(parse_cli_args(&args(&["unknown"])).is_err());
     assert!(parse_cli_args(&args(&[])).is_err());
 }

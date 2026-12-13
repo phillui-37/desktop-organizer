@@ -20,6 +20,17 @@ pub struct ConnectedMonitor {
 }
 
 pub const ROLL_UP_TITLEBAR_HEIGHT: u32 = 42;
+pub const MIN_FENCE_WIDTH: u32 = 220;
+pub const MIN_FENCE_HEIGHT: u32 = 140;
+pub const FENCE_GRID_SNAP: i32 = 10;
+
+/// Snap an integer pixel coordinate or size to the nearest multiple of `step`.
+pub fn snap_to_grid(val: i32, step: i32) -> i32 {
+    if step <= 1 {
+        return val;
+    }
+    ((val as f64) / (step as f64)).round() as i32 * step
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NormalFenceSurface {
@@ -73,6 +84,13 @@ pub enum StateEvent {
     ToggleGroup(String),
     ToggleDesktop,
     ToggleRollUp { group_id: String },
+    UpdateGeometry {
+        group_id: String,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    },
     DismissOverlay,
     ItemLaunched { group_id: String },
     MonitorsChanged(Vec<ConnectedMonitor>),
@@ -226,6 +244,75 @@ impl DesktopStateMachine {
                             let mut geom = surface.geometry;
                             if surface.group_id == group_id {
                                 geom.rolled_up = !geom.rolled_up;
+                            }
+                            entry.entry(surface.group_id).or_insert(geom);
+                        }
+                    }
+                }
+            }
+            StateEvent::UpdateGeometry {
+                group_id,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let is_normal = self
+                    .find_group(&group_id)
+                    .is_some_and(|g| g.visibility == GroupVisibility::Normal);
+                if is_normal {
+                    let snapped_x = snap_to_grid(x, FENCE_GRID_SNAP);
+                    let snapped_y = snap_to_grid(y, FENCE_GRID_SNAP);
+                    let snapped_w =
+                        snap_to_grid(width.min(i32::MAX as u32) as i32, FENCE_GRID_SNAP)
+                            .max(MIN_FENCE_WIDTH as i32) as u32;
+                    let snapped_h =
+                        snap_to_grid(height.min(i32::MAX as u32) as i32, FENCE_GRID_SNAP)
+                            .max(MIN_FENCE_HEIGHT as i32) as u32;
+
+                    let connected_ids: HashSet<String> = self
+                        .connected_monitors
+                        .iter()
+                        .map(|m| m.id.clone())
+                        .collect();
+                    let target_monitor = self
+                        .monitors
+                        .monitors
+                        .iter()
+                        .find(|(mid, map)| {
+                            connected_ids.contains(*mid) && map.contains_key(&group_id)
+                        })
+                        .or_else(|| {
+                            self.monitors
+                                .monitors
+                                .iter()
+                                .find(|(_, map)| map.contains_key(&group_id))
+                        })
+                        .map(|(mid, _)| mid.clone());
+
+                    if let Some(mid) = target_monitor {
+                        if let Some(geom) = self
+                            .monitors
+                            .monitors
+                            .get_mut(&mid)
+                            .and_then(|map| map.get_mut(&group_id))
+                        {
+                            geom.x = snapped_x;
+                            geom.y = snapped_y;
+                            geom.width = snapped_w;
+                            geom.height = snapped_h;
+                        }
+                    } else {
+                        let fallback_surfaces = self.compute_normal_surfaces();
+                        for surface in fallback_surfaces {
+                            let entry =
+                                self.monitors.monitors.entry(surface.monitor_id).or_default();
+                            let mut geom = surface.geometry;
+                            if surface.group_id == group_id {
+                                geom.x = snapped_x;
+                                geom.y = snapped_y;
+                                geom.width = snapped_w;
+                                geom.height = snapped_h;
                             }
                             entry.entry(surface.group_id).or_insert(geom);
                         }
