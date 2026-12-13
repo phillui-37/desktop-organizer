@@ -331,4 +331,27 @@ fn toggle_rollup_collapses_effective_height_and_preserves_original_height() {
     });
     assert_eq!(after_hidden.normal_surfaces.len(), 1);
     assert!(!after_hidden.normal_surfaces[0].geometry.rolled_up);
+
+    // Regression: rolling up one unplaced fallback fence preserves sibling fallback x positions.
+    let mut unplaced = DesktopStateMachine::new(
+        AppConfig::default(),
+        GroupsFile {
+            groups: vec![
+                group("a", GroupVisibility::Normal, None),
+                group("b", GroupVisibility::Normal, None),
+            ],
+        },
+        MonitorsFile::default(),
+        vec![monitor("DP-1", true, true)],
+        LayerShellCapability::Supported,
+    );
+    let before_b_x = unplaced.plan().normal_surfaces[1].geometry.x;
+    let after_roll = unplaced.apply(StateEvent::ToggleRollUp {
+        group_id: "a".into(),
+    });
+    assert!(after_roll.normal_surfaces[0].geometry.rolled_up);
+    assert_eq!(
+        after_roll.normal_surfaces[1].geometry.x, before_b_x,
+        "sibling unplaced fence must keep its x position when another fence rolls up"
+    );
 }

@@ -217,18 +217,18 @@ impl DesktopStateMachine {
                         {
                             geom.rolled_up = !geom.rolled_up;
                         }
-                    } else if let Some(surface) = self
-                        .compute_normal_surfaces()
-                        .into_iter()
-                        .find(|s| s.group_id == group_id)
-                    {
-                        let mut geom = surface.geometry;
-                        geom.rolled_up = !geom.rolled_up;
-                        self.monitors
-                            .monitors
-                            .entry(surface.monitor_id)
-                            .or_default()
-                            .insert(group_id, geom);
+                    } else {
+                        // Materialize all currently unplaced Normal fallback surfaces together so
+                        // rolling up one unplaced fence never shifts unplaced siblings to x=48.
+                        let fallback_surfaces = self.compute_normal_surfaces();
+                        for surface in fallback_surfaces {
+                            let entry = self.monitors.monitors.entry(surface.monitor_id).or_default();
+                            let mut geom = surface.geometry;
+                            if surface.group_id == group_id {
+                                geom.rolled_up = !geom.rolled_up;
+                            }
+                            entry.entry(surface.group_id).or_insert(geom);
+                        }
                     }
                 }
             }
