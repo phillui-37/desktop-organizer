@@ -150,6 +150,10 @@ pub struct HotkeyRuntime {
     x11_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     #[cfg(target_os = "linux")]
     x11_thread: Option<std::thread::JoinHandle<()>>,
+    #[cfg(target_os = "windows")]
+    win_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    #[cfg(target_os = "windows")]
+    win_thread: Option<std::thread::JoinHandle<()>>,
     #[cfg(target_os = "macos")]
     _macos_guard: Option<macos_carbon::CarbonHotkeyGuard>,
 }
@@ -161,6 +165,10 @@ impl Default for HotkeyRuntime {
             x11_stop: None,
             #[cfg(target_os = "linux")]
             x11_thread: None,
+            #[cfg(target_os = "windows")]
+            win_stop: None,
+            #[cfg(target_os = "windows")]
+            win_thread: None,
             #[cfg(target_os = "macos")]
             _macos_guard: None,
         }
@@ -175,6 +183,15 @@ impl Drop for HotkeyRuntime {
                 stop.store(true, std::sync::atomic::Ordering::Release);
             }
             if let Some(handle) = self.x11_thread.take() {
+                let _ = handle.join();
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(ref stop) = self.win_stop {
+                stop.store(true, std::sync::atomic::Ordering::Release);
+            }
+            if let Some(handle) = self.win_thread.take() {
                 let _ = handle.join();
             }
         }
@@ -240,7 +257,20 @@ pub fn start_hotkey_listener(
         return (results, HotkeyRuntime { _macos_guard: guard });
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    {
+        let (win_results, stop, thread) = windows_hotkeys::start(valid, on_trigger);
+        results.extend(win_results);
+        return (
+            results,
+            HotkeyRuntime {
+                win_stop: stop,
+                win_thread: thread,
+            },
+        );
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = on_trigger;
         for (acc, _, cmd) in valid {
@@ -791,5 +821,123 @@ mod macos_carbon {
         }
 
         (results, Some(CarbonHotkeyGuard { refs }))
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows_hotkeys {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::thread;
+    use std::time::Duration;
+
+    use desktop_organizer_core::ipc::IpcCommand;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey,
+        VK_ESCAPE, VK_F1, VK_SPACE, VK_TAB,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW, WM_HOTKEY};
+
+    use super::{HotkeyCode, HotkeyModifiers, ParsedHotkey};
+    use crate::HotkeyRegistrationResult;
+
+    fn to_vk(code: HotkeyCode) -> u32 {
+        match code {
+            HotkeyCode::Letter(c) => (c.to_ascii_uppercase()) as u32,
+            HotkeyCode::Digit(d) => (b'0' + d) as u32,
+            HotkeyCode::Function(n) => (VK_F1 as u32) + (n as u32 - 1),
+            HotkeyCode::Space => VK_SPACE as u32,
+            HotkeyCode::Tab => VK_TAB as u32,
+            HotkeyCode::Escape => VK_ESCAPE as u32,
+        }
+    }
+
+    fn to_mods(m: HotkeyModifiers) -> u32 {
+        let mut out = MOD_NOREPEAT;
+        if m.ctrl {
+            out |= MOD_CONTROL;
+        }
+        if m.alt {
+            out |= MOD_ALT;
+        }
+        if m.shift {
+            out |= MOD_SHIFT;
+        }
+        if m.super_key {
+            out |= MOD_WIN;
+        }
+        out
+    }
+
+    pub fn start(
+        valid: Vec<(String, ParsedHotkey, IpcCommand)>,
+        on_trigger: Arc<dyn Fn(IpcCommand) + Send + Sync>,
+    ) -> (
+        Vec<HotkeyRegistrationResult>,
+        Option<Arc<AtomicBool>>,
+        Option<thread::JoinHandle<()>>,
+    ) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        let (init_tx, init_rx) = mpsc::sync_channel::<Vec<HotkeyRegistrationResult>>(1);
+
+        let handle = thread::spawn(move || {
+            let mut results = Vec::with_capacity(valid.len());
+            let mut active: HashMap<i32, IpcCommand> = HashMap::new();
+
+            for (idx, (acc, parsed, cmd)) in valid.into_iter().enumerate() {
+                let id = (idx as i32) + 1;
+                let ok = unsafe {
+                    RegisterHotKey(
+                        std::ptr::null_mut(),
+                        id,
+                        to_mods(parsed.modifiers),
+                        to_vk(parsed.key),
+                    )
+                } != 0;
+                if ok {
+                    active.insert(id, cmd.clone());
+                }
+                results.push(HotkeyRegistrationResult {
+                    accelerator: acc,
+                    command: cmd,
+                    registered: ok,
+                    error: (!ok).then(|| "Win32 RegisterHotKey failed (key conflict)".into()),
+                });
+            }
+
+            let _ = init_tx.send(results);
+            if active.is_empty() {
+                return;
+            }
+
+            let mut msg: MSG = unsafe { std::mem::zeroed() };
+            while !stop_thread.load(Ordering::Acquire) {
+                let mut had_msg = false;
+                while unsafe {
+                    PeekMessageW(&mut msg, std::ptr::null_mut(), WM_HOTKEY, WM_HOTKEY, PM_REMOVE)
+                } != 0
+                {
+                    had_msg = true;
+                    let id = msg.wParam as i32;
+                    if let Some(cmd) = active.get(&id) {
+                        on_trigger(cmd.clone());
+                    }
+                }
+                if !had_msg {
+                    thread::sleep(Duration::from_millis(20));
+                }
+            }
+
+            for id in active.keys() {
+                unsafe {
+                    let _ = UnregisterHotKey(std::ptr::null_mut(), *id);
+                }
+            }
+        });
+
+        let results = init_rx.recv().unwrap_or_default();
+        (results, Some(stop), Some(handle))
     }
 }

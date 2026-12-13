@@ -265,7 +265,13 @@ pub fn detect_current_wallpaper_for_appearance(
         return detect_linux_wallpaper(is_dark);
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    {
+        let _ = is_dark;
+        return crate::windows::detect_windows_wallpaper();
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = is_dark;
         None
@@ -300,7 +306,12 @@ pub fn detect_system_appearance() -> SystemColorHints {
         return detect_linux_appearance();
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    {
+        return crate::windows::detect_windows_appearance();
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         SystemColorHints {
             is_dark: true,

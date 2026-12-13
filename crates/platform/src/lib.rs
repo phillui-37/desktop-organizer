@@ -1,4 +1,5 @@
 pub mod appearance;
+pub mod desktop_click;
 pub mod hotkeys;
 pub mod stub;
 pub mod watcher;
@@ -12,6 +13,9 @@ pub mod linux_tray;
 pub mod linux_wayland;
 #[cfg(target_os = "linux")]
 pub mod linux_x11;
+
+#[cfg(target_os = "windows")]
+pub mod windows;
 
 use desktop_organizer_core::config::BlurMode;
 use desktop_organizer_core::ipc::IpcCommand;
@@ -119,7 +123,11 @@ pub fn default_window_backend() -> Box<dyn DesktopWindowBackend> {
             Box::new(linux_x11::LinuxX11Backend)
         }
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    {
+        Box::new(windows::WindowsWindowBackend)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         Box::new(stub::StubWindowBackend::default())
     }

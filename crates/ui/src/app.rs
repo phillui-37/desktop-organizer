@@ -25,6 +25,9 @@ use desktop_organizer_core::state::{
 use desktop_organizer_platform::appearance::{
     detect_current_wallpaper_for_appearance, detect_system_appearance,
 };
+use desktop_organizer_platform::desktop_click::{
+    DesktopClickRuntime, start_desktop_double_click_listener,
+};
 use desktop_organizer_platform::hotkeys::{
     HotkeyRuntime, collect_hotkey_bindings, start_hotkey_listener,
 };
@@ -786,6 +789,7 @@ struct SurfaceHandles {
     manager: Option<WindowHandle<ManagerView>>,
     hotkey_bindings: Vec<(String, IpcCommand)>,
     hotkey_runtime: Option<HotkeyRuntime>,
+    desktop_click_runtime: Option<DesktopClickRuntime>,
 }
 
 fn close_window_handle(
@@ -900,6 +904,23 @@ fn reconcile_surfaces(
             }
         }
         handles.lock().unwrap().hotkey_runtime = Some(runtime);
+    }
+
+    // 0b. Reconcile opt-in empty-desktop double-click hide/show listener.
+    let want_dblclick = config.double_click_desktop_hide;
+    let has_dblclick = handles.lock().unwrap().desktop_click_runtime.is_some();
+    if want_dblclick && !has_dblclick {
+        let tx_dc = tx.clone();
+        let rt = start_desktop_double_click_listener(Arc::new(move || {
+            let (reply_tx, _reply_rx) = mpsc::channel();
+            let _ = tx_dc.send(RuntimeMessage::Ipc {
+                cmd: IpcCommand::ToggleDesktop,
+                reply: reply_tx,
+            });
+        }));
+        handles.lock().unwrap().desktop_click_runtime = Some(rt);
+    } else if !want_dblclick && has_dblclick {
+        handles.lock().unwrap().desktop_click_runtime = None;
     }
 
     // 1. Reconcile Normal desktop fence windows (recreating when Roll-up height, theme, or bounds change).
