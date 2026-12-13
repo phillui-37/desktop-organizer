@@ -13,8 +13,8 @@ use desktop_organizer_core::state::{MIN_FENCE_HEIGHT, MIN_FENCE_WIDTH};
 use desktop_organizer_core::tags::{add_tag, collect_group_tags, remove_tag};
 use desktop_organizer_theme::resolve::ResolvedTheme;
 use gpui::{
-    Context, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
-    Window, div, img, prelude::*, px, rgba,
+    Context, ExternalPaths, FocusHandle, Image, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseUpEvent, ObjectFit, Window, div, img, prelude::*, px, rgba,
 };
 
 pub type LaunchCallback = Arc<dyn Fn(&str) + Send + Sync>;
@@ -36,6 +36,7 @@ pub struct FenceView {
     theme: ResolvedTheme,
     known_app_ids: HashSet<String>,
     icon_paths: HashMap<String, PathBuf>,
+    backdrop_image: Option<Arc<Image>>,
     filter_text: String,
     selected_match_idx: usize,
     editing_tags_for_item: Option<String>,
@@ -65,6 +66,7 @@ impl FenceView {
             theme,
             known_app_ids,
             icon_paths: HashMap::new(),
+            backdrop_image: None,
             filter_text: String::new(),
             selected_match_idx: 0,
             editing_tags_for_item: None,
@@ -109,6 +111,15 @@ impl FenceView {
     pub fn with_icon_paths(mut self, icon_paths: HashMap<String, PathBuf>) -> Self {
         self.icon_paths = icon_paths;
         self
+    }
+
+    pub fn with_backdrop_image(mut self, backdrop: Option<Arc<Image>>) -> Self {
+        self.backdrop_image = backdrop;
+        self
+    }
+
+    pub fn has_backdrop_image(&self) -> bool {
+        self.backdrop_image.is_some()
     }
 
     pub fn geometry(&self) -> (i32, i32, u32, u32) {
@@ -636,8 +647,23 @@ impl Render for FenceView {
                 theme.border_width
             }))
             .border_color(border_col)
-            .bg(rgba(theme.surface_bg.to_u32_rgba()))
-            .child(header);
+            .bg(if self.backdrop_image.is_some() {
+                rgba(0x00000000)
+            } else {
+                rgba(theme.surface_bg.to_u32_rgba())
+            });
+
+        if let Some(ref backdrop) = self.backdrop_image {
+            root = root.child(
+                img(backdrop.clone())
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            );
+        }
+
+        root = root.child(header);
 
         if self.rolled_up {
             return root;

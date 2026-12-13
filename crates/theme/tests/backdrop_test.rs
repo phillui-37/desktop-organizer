@@ -41,4 +41,16 @@ fn crop_and_blur_produces_tinted_backdrop_and_clamps_out_of_bounds_rects() {
     let safe_empty = crop_and_blur_wallpaper(&empty, 1920, 1080, (0, 0, 200, 200), f32::NAN, tint);
     assert_eq!(safe_empty.dimensions(), (1, 1));
     assert_eq!(safe_empty.get_pixel(0, 0), &Rgba([20, 24, 32, 255]));
+
+    // PNG encoding helper produces valid PNG signature bytes for gpui::Image::from_bytes.
+    let png = desktop_organizer_theme::backdrop::crop_and_blur_wallpaper_png(
+        &wallpaper,
+        1920,
+        1080,
+        (40, 40, 340, 280),
+        4.0,
+        tint,
+    )
+    .expect("png bytes");
+    assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
 }

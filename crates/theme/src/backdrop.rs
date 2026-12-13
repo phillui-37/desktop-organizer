@@ -1,7 +1,43 @@
+use std::io::Cursor;
+use std::path::Path;
+
 use image::imageops::{FilterType, blur, crop_imm};
-use image::{Rgba, RgbaImage};
+use image::{ImageFormat, Rgba, RgbaImage};
 
 use crate::schema::RgbaColor;
+
+/// Load a wallpaper image into RGBA8, downsampling very large (>1920px) images so
+/// in-memory backdrop caching stays lightweight.
+pub fn load_wallpaper_rgba(path: &Path) -> Option<RgbaImage> {
+    let img = image::open(path).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    if w.max(h) > 1920 {
+        let scale = 1920.0 / w.max(h) as f32;
+        let nw = ((w as f32) * scale).round().max(1.0) as u32;
+        let nh = ((h as f32) * scale).round().max(1.0) as u32;
+        Some(image::imageops::resize(&img, nw, nh, FilterType::Triangle))
+    } else {
+        Some(img)
+    }
+}
+
+/// Crop, blur, and tint a wallpaper slice and encode it as PNG bytes for `gpui::Image::from_bytes`.
+pub fn crop_and_blur_wallpaper_png(
+    wallpaper: &RgbaImage,
+    monitor_w: u32,
+    monitor_h: u32,
+    rect: (i32, i32, u32, u32),
+    blur_sigma: f32,
+    tint: RgbaColor,
+) -> Option<Vec<u8>> {
+    let blurred = crop_and_blur_wallpaper(wallpaper, monitor_w, monitor_h, rect, blur_sigma, tint);
+    let mut buf = Cursor::new(Vec::new());
+    blurred.write_to(&mut buf, ImageFormat::Png).ok()?;
+    Some(buf.into_inner())
+}
 
 /// Generate a portable frosted-glass backdrop by mapping a fence's monitor rectangle
 /// `(x, y, width, height)` into the active wallpaper image, safely clamping out-of-bounds

@@ -29,14 +29,16 @@ use desktop_organizer_platform::watcher::ConfigWatcher;
 use desktop_organizer_platform::{
     DesktopWindowBackend, SurfaceBounds, SurfaceVisualOptions, WindowRole, default_window_backend,
 };
+use desktop_organizer_theme::backdrop::{crop_and_blur_wallpaper_png, load_wallpaper_rgba};
 use desktop_organizer_theme::palette::{
     SystemColorHints, WallpaperPalette, extract_palette_from_image_path,
 };
 use desktop_organizer_theme::resolve::{ResolvedTheme, resolve_theme_adaptive};
 use desktop_organizer_theme::schema::{ThemePack, builtin_dark_theme, load_theme_packs};
 use gpui::{
-    ActivationPolicy, AnyWindowHandle, App, Bounds, QuitMode, Size, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, point, prelude::*, px,
+    ActivationPolicy, AnyWindowHandle, App, Bounds, Image, ImageFormat, QuitMode, Size,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, point,
+    prelude::*, px,
 };
 use raw_window_handle::HasWindowHandle;
 
@@ -77,6 +79,8 @@ pub struct DaemonController {
     state: DesktopStateMachine,
     themes: BTreeMap<String, ThemePack>,
     wallpaper_palette: Option<WallpaperPalette>,
+    wallpaper_path: Option<PathBuf>,
+    wallpaper_rgba: Option<Arc<desktop_organizer_theme::RgbaImage>>,
     system_hints: SystemColorHints,
     manager_open: bool,
     manager_activate_pending: bool,
@@ -152,6 +156,8 @@ impl DaemonController {
             state,
             themes,
             wallpaper_palette: None,
+            wallpaper_path: None,
+            wallpaper_rgba: None,
             system_hints: SystemColorHints::default(),
             manager_open,
             manager_activate_pending: manager_open,
@@ -196,6 +202,32 @@ impl DaemonController {
     ) {
         self.wallpaper_palette = palette;
         self.system_hints = hints;
+    }
+
+    pub fn set_wallpaper_backdrop(
+        &mut self,
+        path: Option<PathBuf>,
+        rgba: Option<Arc<desktop_organizer_theme::RgbaImage>>,
+    ) {
+        self.wallpaper_path = path;
+        self.wallpaper_rgba = rgba;
+    }
+
+    pub fn wallpaper_path(&self) -> Option<&PathBuf> {
+        self.wallpaper_path.as_ref()
+    }
+
+    pub fn wallpaper_rgba(&self) -> Option<Arc<desktop_organizer_theme::RgbaImage>> {
+        self.wallpaper_rgba.clone()
+    }
+
+    pub fn monitor_dimensions(&self, monitor_id: &str) -> (u32, u32) {
+        self.state
+            .connected_monitors()
+            .iter()
+            .find(|m| m.id == monitor_id)
+            .map(|m| (m.width, m.height))
+            .unwrap_or((1920, 1080))
     }
 
     pub fn set_desktop_dir(&mut self, dir: PathBuf) {
@@ -698,6 +730,8 @@ enum RuntimeMessage {
     ConfigUpdated(AppConfig),
     DesktopDirChanged,
     AppearanceUpdated {
+        wallpaper_path: Option<PathBuf>,
+        wallpaper_rgba: Option<Arc<desktop_organizer_theme::RgbaImage>>,
         palette: Option<WallpaperPalette>,
         hints: SystemColorHints,
     },
@@ -711,6 +745,7 @@ struct NormalSurfaceSignature {
     effective_height: u32,
     rolled_up: bool,
     theme: ResolvedTheme,
+    backdrop_key: Option<PathBuf>,
     group: FenceGroup,
 }
 
@@ -764,6 +799,8 @@ fn reconcile_surfaces(
         config,
         available_themes,
         wallpaper_palette,
+        wallpaper_path,
+        wallpaper_rgba,
         default_theme,
         per_group_themes,
         manager_open,
@@ -778,6 +815,8 @@ fn reconcile_surfaces(
             ctrl.config().clone(),
             ctrl.available_theme_names(),
             ctrl.wallpaper_palette().cloned(),
+            ctrl.wallpaper_path().cloned(),
+            ctrl.wallpaper_rgba(),
             ctrl.resolved_default_theme(),
             ctrl.resolved_themes_by_group(),
             ctrl.manager_open(),
@@ -818,6 +857,11 @@ fn reconcile_surfaces(
             .cloned()
             .unwrap_or_else(|| default_theme.clone());
         let effective_height = surface.effective_height();
+        let backdrop_key = if theme.blur_mode == BlurMode::WallpaperCropBlur {
+            wallpaper_path.clone()
+        } else {
+            None
+        };
         let sig = NormalSurfaceSignature {
             x: surface.geometry.x,
             y: surface.geometry.y,
@@ -825,6 +869,7 @@ fn reconcile_surfaces(
             effective_height,
             rolled_up: surface.geometry.rolled_up,
             theme: theme.clone(),
+            backdrop_key: backdrop_key.clone(),
             group: group.clone(),
         };
 
@@ -904,6 +949,27 @@ fn reconcile_surfaces(
                     .map(|p| (item.id.clone(), p))
             })
             .collect();
+        let backdrop_image: Option<Arc<Image>> = if theme.blur_mode == BlurMode::WallpaperCropBlur {
+            wallpaper_rgba.as_ref().and_then(|wp| {
+                let (mon_w, mon_h) = controller.lock().unwrap().monitor_dimensions(&surface.monitor_id);
+                let png = crop_and_blur_wallpaper_png(
+                    wp,
+                    mon_w,
+                    mon_h,
+                    (
+                        surface.geometry.x,
+                        surface.geometry.y,
+                        surface.geometry.width,
+                        effective_height,
+                    ),
+                    6.0,
+                    theme.surface_bg,
+                )?;
+                Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)))
+            })
+        } else {
+            None
+        };
         let open_task = cx.open_window(opts, move |window, cx| {
             handles_for_open
                 .lock()
@@ -920,6 +986,7 @@ fn reconcile_surfaces(
                     .with_geometry(geom_tuple.0, geom_tuple.1, geom_tuple.2, geom_tuple.3)
                     .with_geometry_callback(Some(on_geometry_changed))
                     .with_icon_paths(icon_paths)
+                    .with_backdrop_image(backdrop_image)
             })
         });
 
@@ -1254,19 +1321,26 @@ pub fn run_daemon(paths: ConfigPaths, ipc_listener: IpcListener) {
                     if last_hints.as_ref() != Some(&next_hints) || last_wp != next_wp {
                         let wp_for_bg = next_wp.clone();
                         let is_dark = next_hints.is_dark;
-                        let palette = cx
+                        let (palette, wp_rgba) = cx
                             .background_executor()
                             .spawn(async move {
-                                wp_for_bg
+                                let palette = wp_for_bg
                                     .as_deref()
-                                    .and_then(|p| extract_palette_from_image_path(p, is_dark).ok())
+                                    .and_then(|p| extract_palette_from_image_path(p, is_dark).ok());
+                                let wp_rgba = wp_for_bg
+                                    .as_deref()
+                                    .and_then(load_wallpaper_rgba)
+                                    .map(Arc::new);
+                                (palette, wp_rgba)
                             })
                             .await;
 
-                        last_wp = next_wp;
+                        last_wp = next_wp.clone();
                         last_hints = Some(next_hints);
                         if tx_appearance
                             .send(RuntimeMessage::AppearanceUpdated {
+                                wallpaper_path: next_wp,
+                                wallpaper_rgba: wp_rgba,
                                 palette,
                                 hints: next_hints,
                             })
@@ -1350,11 +1424,15 @@ pub fn run_daemon(paths: ConfigPaths, ipc_listener: IpcListener) {
                                 RuntimeMessage::DesktopDirChanged => {
                                     controller_loop.lock().unwrap().refresh_desktop_inbox();
                                 }
-                                RuntimeMessage::AppearanceUpdated { palette, hints } => {
-                                    controller_loop
-                                        .lock()
-                                        .unwrap()
-                                        .set_adaptive_context(palette, hints);
+                                RuntimeMessage::AppearanceUpdated {
+                                    wallpaper_path,
+                                    wallpaper_rgba,
+                                    palette,
+                                    hints,
+                                } => {
+                                    let mut ctrl = controller_loop.lock().unwrap();
+                                    ctrl.set_adaptive_context(palette, hints);
+                                    ctrl.set_wallpaper_backdrop(wallpaper_path, wallpaper_rgba);
                                 }
                             }
                         }

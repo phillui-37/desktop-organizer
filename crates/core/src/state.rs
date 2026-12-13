@@ -152,6 +152,10 @@ impl DesktopStateMachine {
         &self.monitors
     }
 
+    pub fn connected_monitors(&self) -> &[ConnectedMonitor] {
+        &self.connected_monitors
+    }
+
     pub fn apply(&mut self, event: StateEvent) -> SurfacePlan {
         match event {
             StateEvent::TogglePeek => {
