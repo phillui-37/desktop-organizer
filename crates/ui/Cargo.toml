@@ -1,0 +1,21 @@
+[package]
+name = "desktop-organizer-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "desktop-organizer-daemon"
+path = "src/main.rs"
+
+[dependencies]
+desktop-organizer-core = { path = "../core" }
+desktop-organizer-platform = { path = "../platform" }
+desktop-organizer-theme = { path = "../theme" }
+gpui.workspace = true
+gpui_platform.workspace = true
+raw-window-handle.workspace = true
+
+[dev-dependencies]
+gpui = { version = "0.3.0", features = ["test-support"] }
+tempfile.workspace = true

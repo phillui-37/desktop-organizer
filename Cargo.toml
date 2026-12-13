@@ -4,6 +4,7 @@ members = [
     "crates/core",
     "crates/theme",
     "crates/platform",
+    "crates/ui",
     "crates/cli",
 ]
 exclude = [
