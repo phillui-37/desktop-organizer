@@ -270,15 +270,9 @@ impl DaemonController {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 fn is_wayland_session() -> bool {
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    {
-        std::env::var_os("WAYLAND_DISPLAY").is_some()
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    {
-        false
-    }
+    std::env::var_os("WAYLAND_DISPLAY").is_some()
 }
 
 pub fn normal_fence_window_options(
@@ -363,7 +357,17 @@ pub fn overlay_board_window_options(
         })
     };
 
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    #[cfg(target_os = "macos")]
+    let kind = {
+        let _ = use_xdg_fallback;
+        // Use borderless WindowKind::Normal (GPUIWindow) rather than WindowKind::PopUp
+        // (GPUIPanel) because gpui 0.3.0's GPUIPanel::close leaves NSPanels onscreen in
+        // WindowServer; `MacOsWindowBackend::configure_surface` elevates this window to
+        // NSFloatingWindowLevel + CanJoinAllSpaces | FullScreenAuxiliary under Accessory policy.
+        WindowKind::Normal
+    };
+
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "macos")))]
     let kind = {
         let _ = use_xdg_fallback;
         WindowKind::PopUp
