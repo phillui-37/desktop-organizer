@@ -279,3 +279,56 @@ fn config_reload_prunes_peek_focused_group_id_if_changed_to_hidden() {
     assert!(degraded.desktop_pinning_degraded);
     assert!(degraded.normal_surfaces.is_empty());
 }
+
+#[test]
+fn toggle_rollup_collapses_effective_height_and_preserves_original_height() {
+    let groups = GroupsFile {
+        groups: vec![
+            group("dev", GroupVisibility::Normal, None),
+            group("vault", GroupVisibility::Hidden, None),
+        ],
+    };
+    let mut mon_map = BTreeMap::new();
+    let mut dp1 = BTreeMap::new();
+    let mut dev_geom = geom(80, 90);
+    dev_geom.height = 360;
+    dp1.insert("dev".into(), dev_geom);
+    mon_map.insert("DP-1".into(), dp1);
+
+    let mut sm = DesktopStateMachine::new(
+        AppConfig::default(),
+        groups,
+        MonitorsFile { monitors: mon_map },
+        vec![monitor("DP-1", true, true)],
+        LayerShellCapability::Supported,
+    );
+
+    let initial = sm.plan();
+    assert_eq!(initial.normal_surfaces[0].effective_height(), 360);
+    assert!(!initial.normal_surfaces[0].geometry.rolled_up);
+
+    // Roll up: effective height collapses to titlebar while stored height stays 360.
+    let rolled = sm.apply(StateEvent::ToggleRollUp {
+        group_id: "dev".into(),
+    });
+    assert!(rolled.normal_surfaces[0].geometry.rolled_up);
+    assert_eq!(rolled.normal_surfaces[0].geometry.height, 360);
+    assert_eq!(
+        rolled.normal_surfaces[0].effective_height(),
+        desktop_organizer_core::state::ROLL_UP_TITLEBAR_HEIGHT
+    );
+
+    // Un-roll: exact previous height (360) is restored.
+    let restored = sm.apply(StateEvent::ToggleRollUp {
+        group_id: "dev".into(),
+    });
+    assert!(!restored.normal_surfaces[0].geometry.rolled_up);
+    assert_eq!(restored.normal_surfaces[0].effective_height(), 360);
+
+    // Hidden groups ignore ToggleRollUp cleanly.
+    let after_hidden = sm.apply(StateEvent::ToggleRollUp {
+        group_id: "vault".into(),
+    });
+    assert_eq!(after_hidden.normal_surfaces.len(), 1);
+    assert!(!after_hidden.normal_surfaces[0].geometry.rolled_up);
+}

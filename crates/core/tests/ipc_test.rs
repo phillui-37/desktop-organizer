@@ -18,7 +18,7 @@ fn ipc_roundtrip_all_commands_over_local_socket() {
 
     let server = thread::spawn(move || {
         let mut received = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..5 {
             let cmd = listener
                 .accept_one(|cmd| match cmd {
                     IpcCommand::Ping => IpcResponse::Pong,
@@ -43,6 +43,10 @@ fn ipc_roundtrip_all_commands_over_local_socket() {
         IpcResponse::Ok
     );
     assert_eq!(
+        send_command(&sock, &IpcCommand::ToggleRollUp { id: "dev".into() }).unwrap(),
+        IpcResponse::Ok
+    );
+    assert_eq!(
         send_command(&sock, &IpcCommand::OpenManager).unwrap(),
         IpcResponse::Ok
     );
@@ -54,6 +58,7 @@ fn ipc_roundtrip_all_commands_over_local_socket() {
             IpcCommand::Ping,
             IpcCommand::TogglePeek,
             IpcCommand::ToggleGroup { id: "vault".into() },
+            IpcCommand::ToggleRollUp { id: "dev".into() },
             IpcCommand::OpenManager,
         ]
     );

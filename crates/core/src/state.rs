@@ -19,11 +19,24 @@ pub struct ConnectedMonitor {
     pub is_primary: bool,
 }
 
+pub const ROLL_UP_TITLEBAR_HEIGHT: u32 = 42;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NormalFenceSurface {
     pub group_id: String,
     pub monitor_id: String,
     pub geometry: GroupGeometry,
+}
+
+impl NormalFenceSurface {
+    /// Visible window height taking Roll-up state into account while preserving full `geometry.height`.
+    pub fn effective_height(&self) -> u32 {
+        if self.geometry.rolled_up {
+            ROLL_UP_TITLEBAR_HEIGHT
+        } else {
+            self.geometry.height
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +72,7 @@ pub enum StateEvent {
     ToggleHiddenAll,
     ToggleGroup(String),
     ToggleDesktop,
+    ToggleRollUp { group_id: String },
     DismissOverlay,
     ItemLaunched { group_id: String },
     MonitorsChanged(Vec<ConnectedMonitor>),
@@ -168,6 +182,55 @@ impl DesktopStateMachine {
             }
             StateEvent::ToggleDesktop => {
                 self.desktop_hidden = !self.desktop_hidden;
+            }
+            StateEvent::ToggleRollUp { group_id } => {
+                let is_normal = self
+                    .find_group(&group_id)
+                    .is_some_and(|g| g.visibility == GroupVisibility::Normal);
+                if is_normal {
+                    let connected_ids: HashSet<String> = self
+                        .connected_monitors
+                        .iter()
+                        .map(|m| m.id.clone())
+                        .collect();
+                    let target_monitor = self
+                        .monitors
+                        .monitors
+                        .iter()
+                        .find(|(mid, map)| {
+                            connected_ids.contains(*mid) && map.contains_key(&group_id)
+                        })
+                        .or_else(|| {
+                            self.monitors
+                                .monitors
+                                .iter()
+                                .find(|(_, map)| map.contains_key(&group_id))
+                        })
+                        .map(|(mid, _)| mid.clone());
+
+                    if let Some(mid) = target_monitor {
+                        if let Some(geom) = self
+                            .monitors
+                            .monitors
+                            .get_mut(&mid)
+                            .and_then(|map| map.get_mut(&group_id))
+                        {
+                            geom.rolled_up = !geom.rolled_up;
+                        }
+                    } else if let Some(surface) = self
+                        .compute_normal_surfaces()
+                        .into_iter()
+                        .find(|s| s.group_id == group_id)
+                    {
+                        let mut geom = surface.geometry;
+                        geom.rolled_up = !geom.rolled_up;
+                        self.monitors
+                            .monitors
+                            .entry(surface.monitor_id)
+                            .or_default()
+                            .insert(group_id, geom);
+                    }
+                }
             }
             StateEvent::DismissOverlay => {
                 self.active_overlay = ActiveOverlay::None;

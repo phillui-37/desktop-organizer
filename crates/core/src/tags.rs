@@ -13,6 +13,19 @@ pub fn normalize_tag(raw: &str) -> Option<String> {
     }
 }
 
+/// Normalize and deduplicate a slice of user tags while preserving first-seen order.
+pub fn normalize_tags(raw_tags: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in raw_tags {
+        if let Some(norm) = normalize_tag(raw) {
+            if !out.contains(&norm) {
+                out.push(norm);
+            }
+        }
+    }
+    out
+}
+
 /// Add a normalized user tag to an item if not already present (case-insensitive).
 pub fn add_tag(item: &mut GroupItem, raw: &str) -> bool {
     let Some(norm) = normalize_tag(raw) else {

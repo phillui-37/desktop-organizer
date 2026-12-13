@@ -21,6 +21,10 @@ fn cli_parses_all_subcommands_and_rejects_missing_group_id() {
         IpcCommand::ToggleDesktop
     );
     assert_eq!(
+        parse_cli_args(&args(&["toggle-rollup", "dev"])).unwrap(),
+        IpcCommand::ToggleRollUp { id: "dev".into() }
+    );
+    assert_eq!(
         parse_cli_args(&args(&["open-manager"])).unwrap(),
         IpcCommand::OpenManager
     );
@@ -31,6 +35,7 @@ fn cli_parses_all_subcommands_and_rejects_missing_group_id() {
     assert_eq!(parse_cli_args(&args(&["quit"])).unwrap(), IpcCommand::Quit);
 
     assert!(parse_cli_args(&args(&["toggle-group"])).is_err());
+    assert!(parse_cli_args(&args(&["toggle-rollup"])).is_err());
     assert!(parse_cli_args(&args(&["unknown"])).is_err());
     assert!(parse_cli_args(&args(&[])).is_err());
 }

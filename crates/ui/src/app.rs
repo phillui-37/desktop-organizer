@@ -209,6 +209,11 @@ impl DaemonController {
             IpcCommand::ToggleHiddenAll => self.state.apply(StateEvent::ToggleHiddenAll),
             IpcCommand::ToggleGroup { id } => self.state.apply(StateEvent::ToggleGroup(id)),
             IpcCommand::ToggleDesktop => self.state.apply(StateEvent::ToggleDesktop),
+            IpcCommand::ToggleRollUp { id } => {
+                let plan = self.state.apply(StateEvent::ToggleRollUp { group_id: id });
+                let _ = save_toml_atomic(&self.paths.monitors_file, self.state.monitors());
+                plan
+            }
             IpcCommand::OpenManager => {
                 self.manager_open = true;
                 // Dismiss any topmost Peek/Hidden overlay so Manager is immediately visible.

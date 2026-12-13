@@ -81,6 +81,7 @@ pub struct ConfigPaths {
     pub device_dir: PathBuf,
     pub groups_file: PathBuf,
     pub monitors_file: PathBuf,
+    pub desktop_state_file: PathBuf,
     pub socket_path: PathBuf,
 }
 
@@ -134,6 +135,7 @@ impl ConfigPaths {
             themes_dir: root.join("themes"),
             groups_file: device_dir.join("groups.toml"),
             monitors_file: device_dir.join("monitors.toml"),
+            desktop_state_file: device_dir.join("desktop-state.toml"),
             socket_path,
             root,
             device_dir,

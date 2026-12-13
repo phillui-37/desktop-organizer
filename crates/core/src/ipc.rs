@@ -16,6 +16,7 @@ pub enum IpcCommand {
     ToggleHiddenAll,
     ToggleGroup { id: String },
     ToggleDesktop,
+    ToggleRollUp { id: String },
     OpenManager,
     ReloadConfig,
     Ping,
