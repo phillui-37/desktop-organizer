@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 pub enum HostOs {
     MacOs,
     Linux,
+    Windows,
 }
 
 impl HostOs {
@@ -13,7 +14,11 @@ impl HostOs {
         {
             Self::MacOs
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            Self::Windows
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             Self::Linux
         }
@@ -99,6 +104,12 @@ impl ConfigPaths {
                     .join("Application Support")
                     .join("desktop-organizer"),
                 HostOs::Linux => env.home_dir.join(".config").join("desktop-organizer"),
+                HostOs::Windows => std::env::var("APPDATA")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| env.home_dir.join("AppData").join("Roaming"))
+                    .join("desktop-organizer"),
             }
         };
 

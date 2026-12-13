@@ -156,12 +156,20 @@ impl DesktopStateMachine {
     }
 
     pub fn page_count(&self) -> u32 {
+        let normal_ids: HashSet<&str> = self
+            .groups
+            .groups
+            .iter()
+            .filter(|g| g.visibility == GroupVisibility::Normal)
+            .map(|g| g.id.as_str())
+            .collect();
         let max_used_page = self
             .monitors
             .monitors
             .values()
-            .flat_map(|m| m.values())
-            .map(|g| g.page)
+            .flat_map(|m| m.iter())
+            .filter(|(gid, _)| normal_ids.contains(gid.as_str()))
+            .map(|(_, g)| g.page.min(MAX_DESKTOP_PAGES - 1))
             .max()
             .unwrap_or(0);
         self.config
@@ -450,6 +458,7 @@ impl DesktopStateMachine {
                 self.config = config;
                 self.groups = groups;
                 self.monitors = monitors;
+                self.active_page = self.active_page.min(self.page_count().saturating_sub(1));
                 match &mut self.active_overlay {
                     ActiveOverlay::HiddenGroup { group_id } => {
                         let still_hidden = self
@@ -523,7 +532,7 @@ impl DesktopStateMachine {
         let current_page = self.active_page();
         self.compute_all_normal_surfaces()
             .into_iter()
-            .filter(|s| s.geometry.page == current_page)
+            .filter(|s| s.geometry.page.min(MAX_DESKTOP_PAGES - 1) == current_page)
             .collect()
     }
 

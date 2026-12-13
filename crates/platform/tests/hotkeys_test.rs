@@ -26,6 +26,10 @@ fn accelerator_parser_handles_modifiers_keys_and_rejects_invalid() {
     let fn_key = parse_accelerator("F9").unwrap();
     assert_eq!(fn_key.key, HotkeyCode::Function(9));
 
+    assert_eq!(parse_accelerator("Ctrl+Alt+Left").unwrap().key, HotkeyCode::Left);
+    assert_eq!(parse_accelerator("Ctrl+Alt+Right").unwrap().key, HotkeyCode::Right);
+    assert_eq!(parse_accelerator("Super+PageDown").unwrap().key, HotkeyCode::PageDown);
+
     assert!(parse_accelerator("").is_err());
     assert!(parse_accelerator("a").is_err()); // bare letter disallowed
     assert!(parse_accelerator("Ctrl+Alt").is_err()); // missing key

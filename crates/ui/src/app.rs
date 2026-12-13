@@ -297,6 +297,16 @@ impl DaemonController {
         self.state.apply(event)
     }
 
+    pub fn group_pages(&self) -> BTreeMap<String, u32> {
+        let mut out = BTreeMap::new();
+        for map in self.state.monitors().monitors.values() {
+            for (gid, geom) in map {
+                out.entry(gid.clone()).or_insert(geom.page);
+            }
+        }
+        out
+    }
+
     pub fn move_group_to_page(&mut self, group_id: &str, page: u32) -> Result<SurfacePlan, String> {
         let plan = self.state.apply(StateEvent::MoveGroupToPage {
             group_id: group_id.to_string(),
@@ -850,6 +860,7 @@ fn reconcile_surfaces(
         manager_open,
         manager_activate,
         banner,
+        group_pages,
     ) = {
         let mut ctrl = controller.lock().unwrap();
         (
@@ -866,6 +877,7 @@ fn reconcile_surfaces(
             ctrl.manager_open(),
             ctrl.take_manager_activate_pending(),
             ctrl.gnome_pinning_banner().map(ToString::to_string),
+            ctrl.group_pages(),
         )
     };
 
@@ -1200,6 +1212,7 @@ fn reconcile_surfaces(
                 banner.clone(),
                 plan.active_page,
                 plan.page_count,
+                group_pages.clone(),
                 cx,
             );
             if manager_activate {
@@ -1258,7 +1271,7 @@ fn reconcile_surfaces(
                     Some(on_groups_updated),
                     Some(on_config_updated),
                 )
-                .with_page_controls(active_page, page_count, Some(on_page_cmd))
+                .with_page_controls(active_page, page_count, group_pages, Some(on_page_cmd))
             })
         });
         cx.spawn(async move |_cx| {

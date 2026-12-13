@@ -1,42 +1,47 @@
 //! Cleanroom Windows Win32/DWM backend:
-//! - Desktop-pinned Normal fences via `HWND_BOTTOM` + `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`
+//! - Desktop-pinned Normal fences via `HWND_BOTTOM` + `WS_EX_TOOLWINDOW` (skips taskbar/Alt-Tab
+//!   while keeping keyboard focus functional for inline filtering and tag editing)
 //! - Topmost Peek/Hidden overlays via `HWND_TOPMOST` + `WS_EX_TOOLWINDOW`
-//! - DWM rounded corners (`DWMWA_WINDOW_CORNER_PREFERENCE`) & Acrylic backdrop (`DWMWA_SYSTEMBACKDROP_TYPE`)
-//! - `EnumDisplayMonitors`, `SPI_GETDESKWALLPAPER`, Registry dark/accent hints, and empty-desktop hit test.
+//! - DWM rounded corners (`DWMWA_WINDOW_CORNER_PREFERENCE`), letting GPUI own HiDPI bounds
+//!   and acrylic/transparent backdrop cleanly without Win11 inactive-gray conflict
+//! - `EnumDisplayMonitors` + cursor active-monitor tracking, `SPI_GETDESKWALLPAPER`,
+//!   Registry dark/accent hints, and empty-desktop hit testing.
 
 use std::ffi::c_void;
 use std::path::PathBuf;
 
-use desktop_organizer_core::config::BlurMode;
 use desktop_organizer_core::state::{ConnectedMonitor, LayerShellCapability};
 use desktop_organizer_theme::palette::SystemColorHints;
 use desktop_organizer_theme::schema::RgbaColor;
 use raw_window_handle::RawWindowHandle;
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
-    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MONITORINFOEXW, MonitorFromPoint,
 };
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetParent, GetWindowLongW, HWND_BOTTOM,
-    HWND_TOPMOST, MONITORINFOF_PRIMARY, SPI_GETDESKWALLPAPER, SW_HIDE, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongW, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    FindWindowExW, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetWindowLongW,
+    HWND_BOTTOM, HWND_TOPMOST, MONITORINFOF_PRIMARY, SPI_GETDESKWALLPAPER, SW_HIDE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongW, SetWindowPos,
+    ShowWindow, SystemParametersInfoW, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
     WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WindowFromPoint,
 };
 
 use crate::{DesktopWindowBackend, PlatformError, SurfaceVisualOptions, WindowRole};
 
-const DWMSBT_NONE: u32 = 1;
-const DWMSBT_TRANSIENTWINDOW: u32 = 3;
-
 pub struct WindowsWindowBackend;
+
+struct EnumState {
+    active_hmon: HMONITOR,
+    monitors: Vec<ConnectedMonitor>,
+}
 
 unsafe extern "system" fn enum_monitor_proc(
     hmonitor: HMONITOR,
@@ -44,7 +49,7 @@ unsafe extern "system" fn enum_monitor_proc(
     _rect: *mut RECT,
     data: LPARAM,
 ) -> BOOL {
-    let list = unsafe { &mut *(data as *mut Vec<ConnectedMonitor>) };
+    let state = unsafe { &mut *(data as *mut EnumState) };
     let mut info: MONITORINFOEXW = unsafe { std::mem::zeroed() };
     info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
     let ok = unsafe { GetMonitorInfoW(hmonitor, (&mut info.monitorInfo) as *mut MONITORINFO) };
@@ -55,49 +60,38 @@ unsafe extern "system" fn enum_monitor_proc(
             .position(|&c| c == 0)
             .unwrap_or(info.szDevice.len());
         let raw_name = String::from_utf16_lossy(&info.szDevice[..len]);
-        let id = raw_name
-            .trim_start_matches(r"\\.\")
-            .trim()
-            .to_string();
+        let id = raw_name.trim_start_matches(r"\\.\").trim().to_string();
         let rc = info.monitorInfo.rcMonitor;
         let width = rc.right.saturating_sub(rc.left).max(1) as u32;
         let height = rc.bottom.saturating_sub(rc.top).max(1) as u32;
         let is_primary = (info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY) != 0;
-        list.push(ConnectedMonitor {
+        let is_active = if !state.active_hmon.is_null() {
+            hmonitor == state.active_hmon
+        } else {
+            is_primary
+        };
+        state.monitors.push(ConnectedMonitor {
             id: if id.is_empty() {
-                format!("DISPLAY{}", list.len() + 1)
+                format!("DISPLAY{}", state.monitors.len() + 1)
             } else {
                 id
             },
             width,
             height,
-            is_active: is_primary,
+            is_active,
             is_primary,
         });
     }
     1
 }
 
-fn apply_dwm_chrome(hwnd: HWND, blur_mode: BlurMode) {
+fn apply_dwm_rounded_corners(hwnd: HWND) {
     let corner_pref: u32 = DWMWCP_ROUND as u32;
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE as u32,
             (&corner_pref as *const u32).cast::<c_void>(),
-            std::mem::size_of::<u32>() as u32,
-        );
-    }
-
-    let backdrop: u32 = match blur_mode {
-        BlurMode::NativeBlur => DWMSBT_TRANSIENTWINDOW,
-        BlurMode::WallpaperCropBlur | BlurMode::SolidAlpha => DWMSBT_NONE,
-    };
-    unsafe {
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE as u32,
-            (&backdrop as *const u32).cast::<c_void>(),
             std::mem::size_of::<u32>() as u32,
         );
     }
@@ -109,35 +103,47 @@ impl DesktopWindowBackend for WindowsWindowBackend {
     }
 
     fn list_monitors(&self) -> Vec<ConnectedMonitor> {
-        let mut monitors = Vec::new();
+        let mut pt = POINT { x: 0, y: 0 };
+        let active_hmon = if unsafe { GetCursorPos(&mut pt) } != 0 {
+            unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) }
+        } else {
+            std::ptr::null_mut()
+        };
+
+        let mut state = EnumState {
+            active_hmon,
+            monitors: Vec::new(),
+        };
         unsafe {
             let _ = EnumDisplayMonitors(
                 std::ptr::null_mut(),
                 std::ptr::null(),
                 Some(enum_monitor_proc),
-                (&mut monitors as *mut Vec<ConnectedMonitor>) as LPARAM,
+                (&mut state as *mut EnumState) as LPARAM,
             );
         }
-        if monitors.is_empty() {
-            monitors.push(ConnectedMonitor {
+        if state.monitors.is_empty() {
+            state.monitors.push(ConnectedMonitor {
                 id: "DISPLAY1".into(),
                 width: 1920,
                 height: 1080,
                 is_active: true,
                 is_primary: true,
             });
-        } else if !monitors.iter().any(|m| m.is_primary) {
-            monitors[0].is_primary = true;
-            monitors[0].is_active = true;
+        } else if !state.monitors.iter().any(|m| m.is_primary) {
+            state.monitors[0].is_primary = true;
         }
-        monitors
+        if !state.monitors.iter().any(|m| m.is_active) {
+            state.monitors[0].is_active = true;
+        }
+        state.monitors
     }
 
     fn configure_surface(
         &self,
         handle: RawWindowHandle,
         role: WindowRole,
-        visual: SurfaceVisualOptions,
+        _visual: SurfaceVisualOptions,
     ) -> Result<(), PlatformError> {
         let RawWindowHandle::Win32(win32) = handle else {
             return Err(PlatformError::UnsupportedHandle);
@@ -157,37 +163,26 @@ impl DesktopWindowBackend for WindowsWindowBackend {
                         | WS_POPUP;
                     SetWindowLongW(hwnd, GWL_STYLE, stripped as i32);
 
+                    // WS_EX_TOOLWINDOW hides Normal fences from taskbar/Alt-Tab while still
+                    // allowing click-to-focus keyboard input for inline filtering & tag editing.
                     let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-                    let next_ex = (ex & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+                    let next_ex = (ex & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
                     SetWindowLongW(hwnd, GWL_EXSTYLE, next_ex as i32);
                 }
 
-                apply_dwm_chrome(hwnd, visual.blur_mode);
+                apply_dwm_rounded_corners(hwnd);
 
-                if let Some(b) = visual.bounds {
-                    unsafe {
-                        let _ = SetWindowPos(
-                            hwnd,
-                            HWND_BOTTOM,
-                            b.x,
-                            b.y,
-                            b.width.max(1) as i32,
-                            b.height.max(1) as i32,
-                            SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                        );
-                    }
-                } else {
-                    unsafe {
-                        let _ = SetWindowPos(
-                            hwnd,
-                            HWND_BOTTOM,
-                            0,
-                            0,
-                            0,
-                            0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                        );
-                    }
+                // Keep SWP_NOMOVE | SWP_NOSIZE so GPUI preserves HiDPI-scaled window bounds.
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        HWND_BOTTOM,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    );
                 }
             }
             WindowRole::UnifiedOverlay => {
@@ -201,7 +196,7 @@ impl DesktopWindowBackend for WindowsWindowBackend {
                     let next_ex = (ex & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
                     SetWindowLongW(hwnd, GWL_EXSTYLE, next_ex as i32);
                 }
-                apply_dwm_chrome(hwnd, visual.blur_mode);
+                apply_dwm_rounded_corners(hwnd);
                 unsafe {
                     let _ = SetWindowPos(
                         hwnd,
@@ -305,7 +300,25 @@ fn window_class_name(hwnd: HWND) -> String {
     }
 }
 
+fn is_desktop_workerw(hwnd: HWND) -> bool {
+    let defview: Vec<u16> = "SHELLDLL_DefView"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let child = unsafe {
+        FindWindowExW(
+            hwnd,
+            std::ptr::null_mut(),
+            defview.as_ptr(),
+            std::ptr::null(),
+        )
+    };
+    !child.is_null()
+}
+
 /// Non-invasive poll returning `(primary_button_down, cursor_x, cursor_y, cursor_over_empty_desktop)`.
+/// Matches desktop container classes (`Progman`, `SHELLDLL_DefView`, or a `WorkerW` hosting
+/// `SHELLDLL_DefView`) while excluding `SysListView32` icon hit areas and unrelated app windows.
 pub fn poll_primary_desktop_click() -> Option<(bool, i32, i32, bool)> {
     let down = unsafe { (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0 };
     let mut pt = POINT { x: 0, y: 0 };
@@ -315,14 +328,9 @@ pub fn poll_primary_desktop_click() -> Option<(bool, i32, i32, bool)> {
     let on_desktop = if down {
         let hwnd = unsafe { WindowFromPoint(pt) };
         let cls = window_class_name(hwnd);
-        if cls == "Progman" || cls == "WorkerW" || cls == "SHELLDLL_DefView" {
-            true
-        } else if cls == "SysListView32" {
-            let parent = unsafe { GetParent(hwnd) };
-            window_class_name(parent) == "SHELLDLL_DefView"
-        } else {
-            false
-        }
+        cls == "Progman"
+            || cls == "SHELLDLL_DefView"
+            || (cls == "WorkerW" && is_desktop_workerw(hwnd))
     } else {
         false
     };

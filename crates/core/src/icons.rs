@@ -120,6 +120,7 @@ pub fn resolve_icon_path_with_dirs(
             let fallback = res_dir.join("AppIcon.png");
             fallback.is_file().then_some(fallback)
         }
+        HostOs::Windows => None,
     }
 }
 

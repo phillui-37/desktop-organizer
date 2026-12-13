@@ -46,6 +46,7 @@ desktop-organizer quit
 
 - **macOS:** `~/Library/Application Support/desktop-organizer/` (or `$XDG_CONFIG_HOME/desktop-organizer/`)
 - **Linux:** `~/.config/desktop-organizer/` (or `$XDG_CONFIG_HOME/desktop-organizer/`)
+- **Windows:** `%APPDATA%\desktop-organizer\` (or `$XDG_CONFIG_HOME/desktop-organizer/`)
 - Override root with `DESKTOP_ORGANIZER_CONFIG_DIR`; isolate per-machine layouts with `DESKTOP_ORGANIZER_DEVICE=<name>` or `device_profile = "<name>"` in `config.toml`.
 
 ## Autostart & Packaging

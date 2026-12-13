@@ -144,6 +144,16 @@ pub fn default_app_search_dirs(os: HostOs, home_dir: &Path) -> Vec<PathBuf> {
             }
             dirs
         }
+        HostOs::Windows => {
+            let mut dirs = Vec::new();
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                dirs.push(PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs"));
+            }
+            if let Ok(progdata) = std::env::var("ProgramData") {
+                dirs.push(PathBuf::from(progdata).join(r"Microsoft\Windows\Start Menu\Programs"));
+            }
+            dirs
+        }
     }
 }
 
@@ -179,6 +189,26 @@ fn scan_apps_recursive(
                         .and_then(|content| parse_desktop_entry(&path, &content))
                     {
                         by_id.entry(app.app_id.clone()).or_insert(app);
+                    }
+                }
+            }
+            HostOs::Windows => {
+                if path.is_dir() {
+                    scan_apps_recursive(&path, os, depth - 1, by_id);
+                } else if path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+                {
+                    if let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) {
+                        let app_id = path.to_string_lossy().into_owned();
+                        by_id.entry(app_id.clone()).or_insert(CatalogEntry {
+                            app_id,
+                            name: stem,
+                            icon: None,
+                            categories: vec![],
+                            source_path: path,
+                        });
                     }
                 }
             }

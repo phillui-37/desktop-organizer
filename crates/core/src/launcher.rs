@@ -90,6 +90,11 @@ pub fn build_launch_plan_with_home(
                     })
                 }
             }
+            HostOs::Windows => Ok(LaunchPlan {
+                program: "cmd".into(),
+                args: vec!["/C".into(), "start".into(), "".into(), app_id.clone()],
+                cwd: None,
+            }),
         },
         LaunchTarget::Portable {
             path,
@@ -135,6 +140,16 @@ pub fn build_launch_plan_with_home(
                             cwd: resolved_cwd,
                         })
                     }
+                    HostOs::Windows => {
+                        let mut cmd_args =
+                            vec!["/K".into(), expanded.to_string_lossy().into_owned()];
+                        cmd_args.extend(args.iter().cloned());
+                        Ok(LaunchPlan {
+                            program: "cmd".into(),
+                            args: cmd_args,
+                            cwd: resolved_cwd,
+                        })
+                    }
                 }
             } else {
                 Ok(LaunchPlan {
@@ -152,6 +167,7 @@ pub fn build_launch_plan_with_home(
             let opener = match os {
                 HostOs::MacOs => "/usr/bin/open",
                 HostOs::Linux => "xdg-open",
+                HostOs::Windows => "explorer.exe",
             };
             Ok(LaunchPlan {
                 program: opener.into(),
@@ -167,15 +183,23 @@ pub fn build_launch_plan_with_home(
             {
                 return Err(LaunchError::InvalidUrl(url.clone()));
             }
-            let opener = match os {
-                HostOs::MacOs => "/usr/bin/open",
-                HostOs::Linux => "xdg-open",
-            };
-            Ok(LaunchPlan {
-                program: opener.into(),
-                args: vec![trimmed.to_string()],
-                cwd: None,
-            })
+            match os {
+                HostOs::MacOs => Ok(LaunchPlan {
+                    program: "/usr/bin/open".into(),
+                    args: vec![trimmed.to_string()],
+                    cwd: None,
+                }),
+                HostOs::Linux => Ok(LaunchPlan {
+                    program: "xdg-open".into(),
+                    args: vec![trimmed.to_string()],
+                    cwd: None,
+                }),
+                HostOs::Windows => Ok(LaunchPlan {
+                    program: "cmd".into(),
+                    args: vec!["/C".into(), "start".into(), "".into(), trimmed.to_string()],
+                    cwd: None,
+                }),
+            }
         }
     }
 }

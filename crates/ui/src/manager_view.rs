@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use desktop_organizer_core::catalog::CatalogEntry;
@@ -43,6 +44,7 @@ pub struct ManagerView {
     gnome_banner: Option<String>,
     active_page: u32,
     page_count: u32,
+    group_pages: BTreeMap<String, u32>,
     on_groups_updated: Option<GroupsUpdatedCallback>,
     on_config_updated: Option<ConfigUpdatedCallback>,
     on_page_command: Option<PageCommandCallback>,
@@ -75,6 +77,7 @@ impl ManagerView {
             gnome_banner,
             active_page: 0,
             page_count,
+            group_pages: BTreeMap::new(),
             on_groups_updated,
             on_config_updated,
             on_page_command: None,
@@ -85,10 +88,12 @@ impl ManagerView {
         mut self,
         active_page: u32,
         page_count: u32,
+        group_pages: BTreeMap<String, u32>,
         cb: Option<PageCommandCallback>,
     ) -> Self {
         self.active_page = active_page;
         self.page_count = page_count.max(1);
+        self.group_pages = group_pages;
         self.on_page_command = cb;
         self
     }
@@ -112,6 +117,7 @@ impl ManagerView {
         gnome_banner: Option<String>,
         active_page: u32,
         page_count: u32,
+        group_pages: BTreeMap<String, u32>,
         cx: &mut Context<Self>,
     ) {
         let themes = if available_themes.is_empty() {
@@ -126,6 +132,7 @@ impl ManagerView {
             || self.gnome_banner != gnome_banner
             || self.active_page != active_page
             || self.page_count != page_count.max(1)
+            || self.group_pages != group_pages
         {
             self.groups = groups;
             self.config = config;
@@ -134,6 +141,7 @@ impl ManagerView {
             self.gnome_banner = gnome_banner;
             self.active_page = active_page;
             self.page_count = page_count.max(1);
+            self.group_pages = group_pages;
             cx.notify();
         }
     }
@@ -583,11 +591,57 @@ impl Render for ManagerView {
         root = root.child(actions);
 
         for group in &self.groups {
+            let cur_page = self.group_pages.get(&group.id).copied().unwrap_or(0);
             let vis = match group.visibility {
-                GroupVisibility::Normal => "normal",
-                GroupVisibility::Hidden => "hidden",
+                GroupVisibility::Normal => {
+                    if self.page_count > 1 {
+                        format!("normal · P{}", cur_page + 1)
+                    } else {
+                        "normal".to_string()
+                    }
+                }
+                GroupVisibility::Hidden => "hidden".to_string(),
             };
             let gid = group.id.clone();
+            let mut row_actions = div().flex().items_center().gap(px(6.0));
+            if group.visibility == GroupVisibility::Normal && self.page_count > 1 {
+                let next_page = (cur_page + 1) % self.page_count;
+                let gid_page = group.id.clone();
+                row_actions = row_actions.child(
+                    div()
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(6.0))
+                        .bg(rgba(0x233044ff))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, _| {
+                                if let Some(ref cb) = this.on_page_command {
+                                    cb(desktop_organizer_core::ipc::IpcCommand::MoveToPage {
+                                        id: gid_page.clone(),
+                                        page: next_page,
+                                    });
+                                }
+                            }),
+                        )
+                        .child(format!("→ P{}", next_page + 1)),
+                );
+            }
+            row_actions = row_actions.child(
+                div()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(rgba(0x2d3748ff))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.toggle_group_visibility(&gid, cx);
+                        }),
+                    )
+                    .child("Toggle Visibility"),
+            );
+
             root = root.child(
                 div()
                     .flex()
@@ -602,20 +656,7 @@ impl Render for ManagerView {
                         vis,
                         group.items.len()
                     ))
-                    .child(
-                        div()
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .rounded(px(6.0))
-                            .bg(rgba(0x2d3748ff))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.toggle_group_visibility(&gid, cx);
-                                }),
-                            )
-                            .child("Toggle Visibility"),
-                    ),
+                    .child(row_actions),
             );
         }
 

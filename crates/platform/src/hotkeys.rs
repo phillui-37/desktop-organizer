@@ -36,6 +36,12 @@ pub enum HotkeyCode {
     Space,
     Tab,
     Escape,
+    Left,
+    Right,
+    Up,
+    Down,
+    PageUp,
+    PageDown,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -74,6 +80,12 @@ pub fn parse_accelerator(spec: &str) -> Result<ParsedHotkey, String> {
                     "space" => HotkeyCode::Space,
                     "tab" => HotkeyCode::Tab,
                     "esc" | "escape" => HotkeyCode::Escape,
+                    "left" | "arrowleft" => HotkeyCode::Left,
+                    "right" | "arrowright" => HotkeyCode::Right,
+                    "up" | "arrowup" => HotkeyCode::Up,
+                    "down" | "arrowdown" => HotkeyCode::Down,
+                    "pageup" | "pgup" => HotkeyCode::PageUp,
+                    "pagedown" | "pgdn" => HotkeyCode::PageDown,
                     s if s.len() == 1 => {
                         let ch = s.chars().next().unwrap();
                         if ch.is_ascii_alphabetic() {
@@ -308,6 +320,12 @@ mod linux_x11_hotkeys {
             HotkeyCode::Space => 0x0020,
             HotkeyCode::Tab => 0xff09,
             HotkeyCode::Escape => 0xff1b,
+            HotkeyCode::Left => 0xff51,
+            HotkeyCode::Up => 0xff52,
+            HotkeyCode::Right => 0xff53,
+            HotkeyCode::Down => 0xff54,
+            HotkeyCode::PageUp => 0xff55,
+            HotkeyCode::PageDown => 0xff56,
         }
     }
 
@@ -646,6 +664,12 @@ mod macos_carbon {
             HotkeyCode::Space => 0x31,
             HotkeyCode::Tab => 0x30,
             HotkeyCode::Escape => 0x35,
+            HotkeyCode::Left => 0x7B,
+            HotkeyCode::Right => 0x7C,
+            HotkeyCode::Down => 0x7D,
+            HotkeyCode::Up => 0x7E,
+            HotkeyCode::PageUp => 0x74,
+            HotkeyCode::PageDown => 0x79,
             HotkeyCode::Function(1) => 0x7A,
             HotkeyCode::Function(2) => 0x78,
             HotkeyCode::Function(3) => 0x63,
@@ -835,7 +859,7 @@ mod windows_hotkeys {
     use desktop_organizer_core::ipc::IpcCommand;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey,
-        VK_ESCAPE, VK_F1, VK_SPACE, VK_TAB,
+        VK_DOWN, VK_ESCAPE, VK_F1, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW, WM_HOTKEY};
 
@@ -850,6 +874,12 @@ mod windows_hotkeys {
             HotkeyCode::Space => VK_SPACE as u32,
             HotkeyCode::Tab => VK_TAB as u32,
             HotkeyCode::Escape => VK_ESCAPE as u32,
+            HotkeyCode::Left => VK_LEFT as u32,
+            HotkeyCode::Right => VK_RIGHT as u32,
+            HotkeyCode::Up => VK_UP as u32,
+            HotkeyCode::Down => VK_DOWN as u32,
+            HotkeyCode::PageUp => VK_PRIOR as u32,
+            HotkeyCode::PageDown => VK_NEXT as u32,
         }
     }
 
