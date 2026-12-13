@@ -1,0 +1,360 @@
+use std::collections::HashSet;
+
+use crate::config::AppConfig;
+use crate::groups::{FenceGroup, GroupVisibility, GroupsFile};
+use crate::monitors::{GroupGeometry, MonitorsFile};
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum LayerShellCapability {
+    Supported,
+    UnsupportedGnomeFallback,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectedMonitor {
+    pub id: String,
+    pub width: u32,
+    pub height: u32,
+    pub is_active: bool,
+    pub is_primary: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NormalFenceSurface {
+    pub group_id: String,
+    pub monitor_id: String,
+    pub geometry: GroupGeometry,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OverlayKind {
+    Peek {
+        group_ids: Vec<String>,
+        focused_group_id: Option<String>,
+    },
+    HiddenGroup {
+        group_id: String,
+    },
+    HiddenAll {
+        group_ids: Vec<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverlayBoardPlan {
+    pub monitor_id: String,
+    pub kind: OverlayKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SurfacePlan {
+    pub normal_surfaces: Vec<NormalFenceSurface>,
+    pub overlay_board: Option<OverlayBoardPlan>,
+    pub desktop_pinning_degraded: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum StateEvent {
+    TogglePeek,
+    ToggleHiddenAll,
+    ToggleGroup(String),
+    ToggleDesktop,
+    DismissOverlay,
+    ItemLaunched { group_id: String },
+    MonitorsChanged(Vec<ConnectedMonitor>),
+    ConfigReloaded {
+        config: AppConfig,
+        groups: GroupsFile,
+        monitors: MonitorsFile,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ActiveOverlay {
+    None,
+    Peek { focused_group_id: Option<String> },
+    HiddenGroup { group_id: String },
+    HiddenAll,
+}
+
+/// Deterministic, UI-independent state machine computing exact mapped surfaces.
+pub struct DesktopStateMachine {
+    config: AppConfig,
+    groups: GroupsFile,
+    monitors: MonitorsFile,
+    connected_monitors: Vec<ConnectedMonitor>,
+    capability: LayerShellCapability,
+    desktop_hidden: bool,
+    active_overlay: ActiveOverlay,
+}
+
+impl DesktopStateMachine {
+    pub fn new(
+        config: AppConfig,
+        groups: GroupsFile,
+        monitors: MonitorsFile,
+        connected_monitors: Vec<ConnectedMonitor>,
+        capability: LayerShellCapability,
+    ) -> Self {
+        Self {
+            config,
+            groups,
+            monitors,
+            connected_monitors,
+            capability,
+            desktop_hidden: false,
+            active_overlay: ActiveOverlay::None,
+        }
+    }
+
+    pub fn config(&self) -> &AppConfig {
+        &self.config
+    }
+
+    pub fn groups(&self) -> &GroupsFile {
+        &self.groups
+    }
+
+    pub fn monitors(&self) -> &MonitorsFile {
+        &self.monitors
+    }
+
+    pub fn apply(&mut self, event: StateEvent) -> SurfacePlan {
+        match event {
+            StateEvent::TogglePeek => {
+                self.active_overlay = match self.active_overlay {
+                    ActiveOverlay::Peek { .. } => ActiveOverlay::None,
+                    _ => ActiveOverlay::Peek {
+                        focused_group_id: None,
+                    },
+                };
+            }
+            StateEvent::ToggleHiddenAll => {
+                self.active_overlay = match self.active_overlay {
+                    ActiveOverlay::HiddenAll => ActiveOverlay::None,
+                    _ => ActiveOverlay::HiddenAll,
+                };
+            }
+            StateEvent::ToggleGroup(group_id) => {
+                if let Some(group) = self.find_group(&group_id) {
+                    match group.visibility {
+                        GroupVisibility::Hidden => {
+                            let same = matches!(
+                                &self.active_overlay,
+                                ActiveOverlay::HiddenGroup { group_id: cur } if cur == &group_id
+                            );
+                            self.active_overlay = if same {
+                                ActiveOverlay::None
+                            } else {
+                                ActiveOverlay::HiddenGroup { group_id }
+                            };
+                        }
+                        GroupVisibility::Normal => {
+                            let same = matches!(
+                                &self.active_overlay,
+                                ActiveOverlay::Peek { focused_group_id: Some(cur) } if cur == &group_id
+                            );
+                            self.active_overlay = if same {
+                                ActiveOverlay::None
+                            } else {
+                                ActiveOverlay::Peek {
+                                    focused_group_id: Some(group_id),
+                                }
+                            };
+                        }
+                    }
+                }
+            }
+            StateEvent::ToggleDesktop => {
+                self.desktop_hidden = !self.desktop_hidden;
+            }
+            StateEvent::DismissOverlay => {
+                self.active_overlay = ActiveOverlay::None;
+            }
+            StateEvent::ItemLaunched { group_id } => {
+                let should_dismiss = match &self.active_overlay {
+                    ActiveOverlay::None => false,
+                    ActiveOverlay::Peek { .. } => self
+                        .find_group(&group_id)
+                        .and_then(|g| g.dismiss_on_launch)
+                        .unwrap_or(self.config.peek_dismiss_on_launch),
+                    ActiveOverlay::HiddenGroup { .. } | ActiveOverlay::HiddenAll => self
+                        .find_group(&group_id)
+                        .and_then(|g| g.dismiss_on_launch)
+                        .unwrap_or(self.config.hidden_dismiss_on_launch),
+                };
+                if should_dismiss {
+                    self.active_overlay = ActiveOverlay::None;
+                }
+            }
+            StateEvent::MonitorsChanged(connected) => {
+                self.connected_monitors = connected;
+            }
+            StateEvent::ConfigReloaded {
+                config,
+                groups,
+                monitors,
+            } => {
+                self.config = config;
+                self.groups = groups;
+                self.monitors = monitors;
+                if let ActiveOverlay::HiddenGroup { ref group_id } = self.active_overlay {
+                    let still_hidden = self
+                        .find_group(group_id)
+                        .is_some_and(|g| g.visibility == GroupVisibility::Hidden);
+                    if !still_hidden {
+                        self.active_overlay = ActiveOverlay::None;
+                    }
+                }
+            }
+        }
+        self.plan()
+    }
+
+    pub fn plan(&self) -> SurfacePlan {
+        let degraded = self.capability == LayerShellCapability::UnsupportedGnomeFallback;
+        let normal_surfaces = if degraded || self.desktop_hidden {
+            Vec::new()
+        } else {
+            self.compute_normal_surfaces()
+        };
+        let overlay_board = self.compute_overlay_board();
+
+        SurfacePlan {
+            normal_surfaces,
+            overlay_board,
+            desktop_pinning_degraded: degraded,
+        }
+    }
+
+    fn find_group(&self, id: &str) -> Option<&FenceGroup> {
+        self.groups.groups.iter().find(|g| g.id == id)
+    }
+
+    fn active_monitor_id(&self) -> Option<String> {
+        self.connected_monitors
+            .iter()
+            .find(|m| m.is_active)
+            .or_else(|| self.connected_monitors.iter().find(|m| m.is_primary))
+            .or_else(|| self.connected_monitors.first())
+            .map(|m| m.id.clone())
+    }
+
+    fn primary_monitor_id(&self) -> Option<String> {
+        self.connected_monitors
+            .iter()
+            .find(|m| m.is_primary)
+            .or_else(|| self.connected_monitors.first())
+            .map(|m| m.id.clone())
+    }
+
+    fn compute_normal_surfaces(&self) -> Vec<NormalFenceSurface> {
+        let connected_ids: HashSet<&str> = self
+            .connected_monitors
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect();
+        let primary = self.primary_monitor_id();
+
+        let mut surfaces = Vec::new();
+        let mut fallback_idx = 0i32;
+
+        for group in &self.groups.groups {
+            // Privacy invariant: Hidden groups are NEVER placed on the desktop layer.
+            if group.visibility != GroupVisibility::Normal {
+                continue;
+            }
+
+            let mut placed_on_connected = false;
+            let mut has_saved_geometry_anywhere = false;
+
+            for (monitor_id, map) in &self.monitors.monitors {
+                if let Some(geom) = map.get(&group.id) {
+                    has_saved_geometry_anywhere = true;
+                    if connected_ids.contains(monitor_id.as_str()) {
+                        surfaces.push(NormalFenceSurface {
+                            group_id: group.id.clone(),
+                            monitor_id: monitor_id.clone(),
+                            geometry: geom.clone(),
+                        });
+                        placed_on_connected = true;
+                        break;
+                    }
+                }
+            }
+
+            // New normal group with no saved monitor yet gets default placement on primary monitor.
+            if !placed_on_connected && !has_saved_geometry_anywhere {
+                if let Some(ref primary_id) = primary {
+                    surfaces.push(NormalFenceSurface {
+                        group_id: group.id.clone(),
+                        monitor_id: primary_id.clone(),
+                        geometry: GroupGeometry {
+                            x: 48 + fallback_idx * 360,
+                            y: 48,
+                            width: 340,
+                            height: 280,
+                            rolled_up: false,
+                            z_order: fallback_idx,
+                        },
+                    });
+                    fallback_idx += 1;
+                }
+            }
+        }
+
+        surfaces
+    }
+
+    fn compute_overlay_board(&self) -> Option<OverlayBoardPlan> {
+        let monitor_id = self.active_monitor_id()?;
+        match &self.active_overlay {
+            ActiveOverlay::None => None,
+            ActiveOverlay::Peek { focused_group_id } => {
+                // Privacy invariant: Peek NEVER includes Hidden groups.
+                let group_ids: Vec<String> = self
+                    .groups
+                    .groups
+                    .iter()
+                    .filter(|g| g.visibility == GroupVisibility::Normal)
+                    .map(|g| g.id.clone())
+                    .collect();
+                Some(OverlayBoardPlan {
+                    monitor_id,
+                    kind: OverlayKind::Peek {
+                        group_ids,
+                        focused_group_id: focused_group_id.clone(),
+                    },
+                })
+            }
+            ActiveOverlay::HiddenGroup { group_id } => {
+                let exists = self
+                    .find_group(group_id)
+                    .is_some_and(|g| g.visibility == GroupVisibility::Hidden);
+                if exists {
+                    Some(OverlayBoardPlan {
+                        monitor_id,
+                        kind: OverlayKind::HiddenGroup {
+                            group_id: group_id.clone(),
+                        },
+                    })
+                } else {
+                    None
+                }
+            }
+            ActiveOverlay::HiddenAll => {
+                let group_ids: Vec<String> = self
+                    .groups
+                    .groups
+                    .iter()
+                    .filter(|g| g.visibility == GroupVisibility::Hidden)
+                    .map(|g| g.id.clone())
+                    .collect();
+                Some(OverlayBoardPlan {
+                    monitor_id,
+                    kind: OverlayKind::HiddenAll { group_ids },
+                })
+            }
+        }
+    }
+}

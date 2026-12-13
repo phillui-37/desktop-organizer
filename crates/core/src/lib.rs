@@ -5,4 +5,5 @@ pub mod groups;
 pub mod launcher;
 pub mod monitors;
 pub mod paths;
+pub mod state;
 pub mod tags;
