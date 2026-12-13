@@ -3,6 +3,6 @@
   "name": "Desktop Organizer Pinning Helper",
   "description": "Optional helper that keeps Desktop Organizer fence windows pinned below normal windows across workspaces on stock GNOME Wayland.",
   "shell-version": ["45", "46", "47", "48"],
-  "url": "https://github.com/desktop-organizer/desktop-organizer",
+  "url": "https://github.com/phillui-37/desktop-organizer",
   "version": 1
 }
