@@ -1,0 +1,22 @@
+[package]
+name = "desktop-organizer-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+desktop-organizer-core = { path = "../core" }
+notify.workspace = true
+raw-window-handle.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow", "NSPanel"] }
+objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
+
+[dev-dependencies]
+tempfile.workspace = true

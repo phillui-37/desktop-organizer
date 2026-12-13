@@ -1,0 +1,96 @@
+pub mod stub;
+pub mod watcher;
+
+#[cfg(target_os = "macos")]
+pub mod macos;
+
+#[cfg(target_os = "linux")]
+pub mod linux_tray;
+#[cfg(target_os = "linux")]
+pub mod linux_wayland;
+#[cfg(target_os = "linux")]
+pub mod linux_x11;
+
+use desktop_organizer_core::config::BlurMode;
+use desktop_organizer_core::ipc::IpcCommand;
+use desktop_organizer_core::state::{ConnectedMonitor, LayerShellCapability};
+use raw_window_handle::RawWindowHandle;
+use thiserror::Error;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum WindowRole {
+    NormalDesktop,
+    UnifiedOverlay,
+    Manager,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct SurfaceVisualOptions {
+    pub opacity: f32,
+    pub blur_mode: BlurMode,
+}
+
+#[derive(Debug, Error)]
+pub enum PlatformError {
+    #[error("unsupported raw window handle on current backend")]
+    UnsupportedHandle,
+    #[error("platform operation failed: {0}")]
+    Backend(String),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum LayerShellProbeError {
+    NotSupported,
+}
+
+/// Map a Wayland `zwlr_layer_shell_v1` probe result to `LayerShellCapability`.
+pub fn classify_layer_shell_probe(
+    result: Result<(), LayerShellProbeError>,
+) -> LayerShellCapability {
+    match result {
+        Ok(()) => LayerShellCapability::Supported,
+        Err(LayerShellProbeError::NotSupported) => LayerShellCapability::UnsupportedGnomeFallback,
+    }
+}
+
+pub trait DesktopWindowBackend: Send + Sync {
+    fn layer_shell_capability(&self) -> LayerShellCapability;
+    fn list_monitors(&self) -> Vec<ConnectedMonitor>;
+    fn configure_surface(
+        &self,
+        handle: RawWindowHandle,
+        role: WindowRole,
+        visual: SurfaceVisualOptions,
+    ) -> Result<(), PlatformError>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HotkeyRegistrationResult {
+    pub accelerator: String,
+    pub command: IpcCommand,
+    pub registered: bool,
+    pub error: Option<String>,
+}
+
+pub trait HotkeyBackend: Send + Sync {
+    fn register_hotkeys(
+        &mut self,
+        bindings: Vec<(String, IpcCommand)>,
+    ) -> Vec<HotkeyRegistrationResult>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TrayAction {
+    Trigger(IpcCommand),
+}
+
+pub trait TrayBackend: Send + Sync {
+    fn is_available(&self) -> bool;
+    fn rebuild_menu(&mut self, hidden_groups: &[(String, String)]);
+}
+
+/// Apply OS-level startup policy (e.g. macOS `LSUIElement` / `ActivationPolicy::Accessory`).
+pub fn configure_daemon_process_policy() {
+    #[cfg(target_os = "macos")]
+    macos::set_accessory_activation_policy();
+}
