@@ -314,4 +314,11 @@ fn malformed_toml_reload_returns_error_and_preserves_last_known_good_groups() {
     assert_eq!(ctrl.groups().groups.len(), 1);
     assert_eq!(plan.normal_surfaces.len(), 1);
     assert_eq!(plan.normal_surfaces[0].group_id, "dev");
+
+    // Regression: OpenManager dismisses any active topmost Peek/Hidden overlay so Manager is visible.
+    let (_, peek_plan) = ctrl.handle_ipc_command(IpcCommand::TogglePeek);
+    assert!(peek_plan.overlay_board.is_some());
+    let (_, mgr_plan) = ctrl.handle_ipc_command(IpcCommand::OpenManager);
+    assert!(ctrl.manager_open());
+    assert!(mgr_plan.overlay_board.is_none());
 }

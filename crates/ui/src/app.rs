@@ -211,7 +211,8 @@ impl DaemonController {
             IpcCommand::ToggleDesktop => self.state.apply(StateEvent::ToggleDesktop),
             IpcCommand::OpenManager => {
                 self.manager_open = true;
-                self.state.plan()
+                // Dismiss any topmost Peek/Hidden overlay so Manager is immediately visible.
+                self.state.apply(StateEvent::DismissOverlay)
             }
             IpcCommand::ReloadConfig => {
                 let config: AppConfig = match load_toml_or_default(&self.paths.config_file) {
