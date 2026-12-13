@@ -36,6 +36,19 @@ fn parse_hex_color_supports_rgb_and_rgba_and_rejects_malformed() {
         parse_hex_color("#12345"),
         Err(ThemeError::InvalidColor(_))
     ));
+    // Regression: multi-byte UTF-8 strings with byte length 6 or 8 must not panic on slicing.
+    assert!(matches!(
+        parse_hex_color("#中中"),
+        Err(ThemeError::InvalidColor(_))
+    ));
+    assert!(matches!(
+        parse_hex_color("#ééé"),
+        Err(ThemeError::InvalidColor(_))
+    ));
+    assert!(matches!(
+        parse_hex_color("#🎨🎨"),
+        Err(ThemeError::InvalidColor(_))
+    ));
 }
 
 #[test]

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
+use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -6,6 +7,7 @@ use desktop_organizer_core::config::{AppConfig, load_toml, save_toml_atomic};
 use desktop_organizer_core::groups::{
     FenceGroup, GroupItem, GroupVisibility, GroupsFile, LaunchTarget,
 };
+use desktop_organizer_core::ipc::{IpcCommand, IpcResponse};
 use desktop_organizer_core::monitors::MonitorsFile;
 use desktop_organizer_core::paths::{ConfigPaths, HostOs, PathEnv};
 use desktop_organizer_core::state::{
@@ -145,7 +147,43 @@ fn fence_view_tag_editor_adds_normalized_tag_and_persists_to_groups_file(
 }
 
 #[gpui::test]
-fn overlay_board_renders_only_requested_hidden_group_and_dismisses_on_esc(
+fn fence_view_disambiguates_colliding_dropped_slugs(cx: &mut TestAppContext) {
+    let dir = tempdir().unwrap();
+    let dir_a = dir.path().join("a");
+    let dir_b = dir.path().join("b");
+    fs::create_dir_all(&dir_a).unwrap();
+    fs::create_dir_all(&dir_b).unwrap();
+    let file_a = dir_a.join("tool.sh");
+    let file_b = dir_b.join("tool.sh");
+    fs::write(&file_a, "#!/bin/sh\n").unwrap();
+    fs::write(&file_b, "#!/bin/sh\n").unwrap();
+
+    let themes = load_theme_packs(dir.path());
+    let theme = resolve_theme(&builtin_dark_theme(), &themes, None).unwrap();
+    let group = FenceGroup {
+        id: "dev".into(),
+        title: "DEV".into(),
+        visibility: GroupVisibility::Normal,
+        hotkey: None,
+        dismiss_on_launch: None,
+        theme_override: None,
+        items: vec![],
+    };
+
+    let win = cx.add_window(|_, cx| {
+        FenceView::new(group, theme, HashSet::new(), None, None, cx)
+    });
+
+    win.update(cx, |view, _window, cx| {
+        let added = view.handle_dropped_paths(&[file_a.clone(), file_b.clone(), file_a], cx);
+        assert_eq!(added, 2);
+        assert_eq!(view.visible_item_ids(), vec!["tool", "tool-2"]);
+    })
+    .unwrap();
+}
+
+#[gpui::test]
+fn overlay_board_renders_only_requested_hidden_group_and_esc_clears_filter_before_dismiss(
     cx: &mut TestAppContext,
 ) {
     let dir = tempdir().unwrap();
@@ -171,7 +209,9 @@ fn overlay_board_renders_only_requested_hidden_group_and_dismisses_on_esc(
             board_plan,
             &all_groups,
             theme,
+            &BTreeMap::new(),
             HashSet::new(),
+            None,
             None,
             Some(Arc::new(move || {
                 *dismissed_clone.lock().unwrap() = true;
@@ -182,6 +222,15 @@ fn overlay_board_renders_only_requested_hidden_group_and_dismisses_on_esc(
 
     win.update(cx, |board, _window, cx| {
         assert_eq!(board.rendered_group_ids(), vec!["vault"]);
+        // Type a filter query inside the child fence; first Esc clears filter without dismissing.
+        let child = board.fences()[0].clone();
+        child.update(cx, |f, cx| f.set_filter_query("#portable", cx));
+
+        board.trigger_escape(cx);
+        assert!(!*dismissed.lock().unwrap(), "first Esc should clear filter only");
+        assert!(child.read(cx).filter_text().is_empty());
+
+        // Second Esc with empty filter dismisses the overlay.
         board.trigger_escape(cx);
     })
     .unwrap();
@@ -192,20 +241,19 @@ fn overlay_board_renders_only_requested_hidden_group_and_dismisses_on_esc(
 #[test]
 fn first_run_empty_groups_opens_manager_view_and_gnome_degraded_shows_banner() {
     let dir = tempdir().unwrap();
-    let paths = ConfigPaths::resolve(
-        &PathEnv {
-            config_dir_override: Some(dir.path().to_path_buf()),
-            xdg_config_home: None,
-            home_dir: dir.path().to_path_buf(),
-            device_env: None,
-            runtime_dir: Some(dir.path().to_path_buf()),
-        },
-        HostOs::Linux,
-        None,
-    );
+    let env = PathEnv {
+        config_dir_override: Some(dir.path().to_path_buf()),
+        xdg_config_home: None,
+        home_dir: dir.path().to_path_buf(),
+        device_env: None,
+        runtime_dir: Some(dir.path().to_path_buf()),
+    };
+    let paths = ConfigPaths::resolve(&env, HostOs::Linux, None);
 
-    let ctrl = DaemonController::new(
+    let ctrl = DaemonController::new_with_env(
         paths,
+        env,
+        HostOs::Linux,
         AppConfig::default(),
         GroupsFile::default(),
         MonitorsFile::default(),
@@ -223,4 +271,47 @@ fn first_run_empty_groups_opens_manager_view_and_gnome_degraded_shows_banner() {
     assert!(ctrl.manager_open());
     assert!(ctrl.gnome_pinning_banner().is_some());
     assert!(ctrl.current_plan().normal_surfaces.is_empty());
+}
+
+#[test]
+fn malformed_toml_reload_returns_error_and_preserves_last_known_good_groups() {
+    let dir = tempdir().unwrap();
+    let env = PathEnv {
+        config_dir_override: Some(dir.path().to_path_buf()),
+        xdg_config_home: None,
+        home_dir: dir.path().to_path_buf(),
+        device_env: None,
+        runtime_dir: Some(dir.path().to_path_buf()),
+    };
+    let paths = ConfigPaths::resolve(&env, HostOs::Linux, None);
+    let initial_groups = GroupsFile {
+        groups: vec![sample_group("dev", GroupVisibility::Normal)],
+    };
+    save_toml_atomic(&paths.config_file, &AppConfig::default()).unwrap();
+    // Write malformed groups.toml on disk.
+    fs::write(&paths.groups_file, "[[groups]\nbroken = \"").unwrap();
+
+    let mut ctrl = DaemonController::new_with_env(
+        paths,
+        env,
+        HostOs::Linux,
+        AppConfig::default(),
+        initial_groups,
+        MonitorsFile::default(),
+        BTreeMap::new(),
+        vec![ConnectedMonitor {
+            id: "DP-1".into(),
+            width: 1920,
+            height: 1080,
+            is_active: true,
+            is_primary: true,
+        }],
+        LayerShellCapability::Supported,
+    );
+
+    let (resp, plan) = ctrl.handle_ipc_command(IpcCommand::ReloadConfig);
+    assert!(matches!(resp, IpcResponse::Error { .. }));
+    assert_eq!(ctrl.groups().groups.len(), 1);
+    assert_eq!(plan.normal_surfaces.len(), 1);
+    assert_eq!(plan.normal_surfaces[0].group_id, "dev");
 }

@@ -147,31 +147,51 @@ pub fn default_app_search_dirs(os: HostOs, home_dir: &Path) -> Vec<PathBuf> {
     }
 }
 
-/// Discover installed applications across `search_dirs`, deduplicating by `app_id`.
+fn scan_apps_recursive(
+    dir: &Path,
+    os: HostOs,
+    depth: usize,
+    by_id: &mut BTreeMap<String, CatalogEntry>,
+) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        match os {
+            HostOs::MacOs => {
+                if let Some(app) = parse_macos_app_bundle(&path) {
+                    by_id.entry(app.app_id.clone()).or_insert(app);
+                } else if path.is_dir() && path.extension().and_then(|e| e.to_str()) != Some("app")
+                {
+                    scan_apps_recursive(&path, os, depth - 1, by_id);
+                }
+            }
+            HostOs::Linux => {
+                if path.is_dir() {
+                    scan_apps_recursive(&path, os, depth - 1, by_id);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("desktop") {
+                    if let Some(app) = fs::read_to_string(&path)
+                        .ok()
+                        .and_then(|content| parse_desktop_entry(&path, &content))
+                    {
+                        by_id.entry(app.app_id.clone()).or_insert(app);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Discover installed applications across `search_dirs` (recursively up to depth 3),
+/// deduplicating by `app_id`.
 pub fn discover_apps(search_dirs: &[PathBuf], os: HostOs) -> Vec<CatalogEntry> {
     let mut by_id: BTreeMap<String, CatalogEntry> = BTreeMap::new();
     for dir in search_dirs {
-        let Ok(entries) = fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let parsed = match os {
-                HostOs::MacOs => parse_macos_app_bundle(&path),
-                HostOs::Linux => {
-                    if path.extension().and_then(|e| e.to_str()) == Some("desktop") {
-                        fs::read_to_string(&path)
-                            .ok()
-                            .and_then(|content| parse_desktop_entry(&path, &content))
-                    } else {
-                        None
-                    }
-                }
-            };
-            if let Some(app) = parsed {
-                by_id.entry(app.app_id.clone()).or_insert(app);
-            }
-        }
+        scan_apps_recursive(dir, os, 3, &mut by_id);
     }
     let mut list: Vec<CatalogEntry> = by_id.into_values().collect();
     list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));

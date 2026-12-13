@@ -10,14 +10,15 @@ use desktop_organizer_core::groups::{
 use desktop_organizer_core::tags::{add_tag, collect_group_tags, remove_tag};
 use desktop_organizer_theme::resolve::ResolvedTheme;
 use gpui::{
-    Context, FocusHandle, KeyDownEvent, Window, div, prelude::*, px, rgba,
+    Context, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton, Window, div, prelude::*, px,
+    rgba,
 };
 
 pub type LaunchCallback = Arc<dyn Fn(&str) + Send + Sync>;
 pub type GroupChangedCallback = Arc<dyn Fn(&FenceGroup) + Send + Sync>;
 
 /// Transparent GPUI Fence container with inline name + `#tag` filter, tag chips,
-/// tag editor popover, drag-and-drop import, and missing-target health indicators.
+/// inline tag editor, drag-and-drop import, and missing-target health indicators.
 pub struct FenceView {
     group: FenceGroup,
     theme: ResolvedTheme,
@@ -26,6 +27,7 @@ pub struct FenceView {
     selected_match_idx: usize,
     editing_tags_for_item: Option<String>,
     tag_draft: String,
+    highlighted: bool,
     focus_handle: FocusHandle,
     on_launch: Option<LaunchCallback>,
     on_group_changed: Option<GroupChangedCallback>,
@@ -48,14 +50,24 @@ impl FenceView {
             selected_match_idx: 0,
             editing_tags_for_item: None,
             tag_draft: String::new(),
+            highlighted: false,
             focus_handle: cx.focus_handle(),
             on_launch,
             on_group_changed,
         }
     }
 
+    pub fn with_highlighted(mut self, highlighted: bool) -> Self {
+        self.highlighted = highlighted;
+        self
+    }
+
     pub fn group_id(&self) -> &str {
         &self.group.id
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
     }
 
     pub fn filter_text(&self) -> &str {
@@ -148,14 +160,32 @@ impl FenceView {
         true
     }
 
+    fn unique_item_id(&self, base: &str) -> String {
+        if !self.group.items.iter().any(|i| i.id == base) {
+            return base.to_string();
+        }
+        let mut n = 2usize;
+        loop {
+            let candidate = format!("{base}-{n}");
+            if !self.group.items.iter().any(|i| i.id == candidate) {
+                return candidate;
+            }
+            n += 1;
+        }
+    }
+
+    /// Add dropped filesystem paths as virtual entries, disambiguating slug collisions
+    /// while avoiding exact duplicate targets.
     pub fn handle_dropped_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) -> usize {
         let mut added = 0;
         for path in paths {
-            let item = item_from_dropped_path(path);
-            if !self.group.items.iter().any(|existing| existing.id == item.id) {
-                self.group.items.push(item);
-                added += 1;
+            let mut item = item_from_dropped_path(path);
+            if self.group.items.iter().any(|existing| existing.target == item.target) {
+                continue;
             }
+            item.id = self.unique_item_id(&item.id);
+            self.group.items.push(item);
+            added += 1;
         }
         if added > 0 {
             if let Some(ref cb) = self.on_group_changed {
@@ -164,6 +194,24 @@ impl FenceView {
             cx.notify();
         }
         added
+    }
+
+    /// Handle Escape locally (closing tag editor or clearing non-empty filter).
+    /// Returns `true` if Escape was consumed (caller must not dismiss parent overlay).
+    pub fn handle_escape_local(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.editing_tags_for_item.is_some() {
+            self.editing_tags_for_item = None;
+            self.tag_draft.clear();
+            cx.notify();
+            return true;
+        }
+        if !self.filter_text.is_empty() {
+            self.filter_text.clear();
+            self.selected_match_idx = 0;
+            cx.notify();
+            return true;
+        }
+        false
     }
 
     fn handle_key_down(
@@ -180,16 +228,11 @@ impl FenceView {
                 } else {
                     self.launch_selected();
                 }
+                cx.stop_propagation();
             }
             "escape" => {
-                if self.editing_tags_for_item.is_some() {
-                    self.editing_tags_for_item = None;
-                    self.tag_draft.clear();
-                    cx.notify();
-                } else if !self.filter_text.is_empty() {
-                    self.filter_text.clear();
-                    self.selected_match_idx = 0;
-                    cx.notify();
+                if self.handle_escape_local(cx) {
+                    cx.stop_propagation();
                 }
             }
             "backspace" => {
@@ -199,6 +242,7 @@ impl FenceView {
                     self.filter_text.pop();
                     self.selected_match_idx = 0;
                 }
+                cx.stop_propagation();
                 cx.notify();
             }
             _ => {
@@ -210,6 +254,7 @@ impl FenceView {
                             self.filter_text.push_str(ch);
                             self.selected_match_idx = 0;
                         }
+                        cx.stop_propagation();
                         cx.notify();
                     }
                 }
@@ -273,8 +318,10 @@ impl Render for FenceView {
                     .bg(rgba(theme.tag_chip_bg.to_u32_rgba()))
                     .text_color(rgba(theme.text_primary.to_u32_rgba()))
                     .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            window.focus(&this.focus_handle, cx);
                             this.toggle_tag_chip(&tag_for_click, cx);
                         }),
                     )
@@ -292,7 +339,8 @@ impl Render for FenceView {
             let item = &self.group.items[m.item_index];
             let health = evaluate_target_health(&item.target, &self.known_app_ids);
             let is_selected = match_pos == self.selected_match_idx;
-            let item_id = item.id.clone();
+            let item_id_left = item.id.clone();
+            let item_id_right = item.id.clone();
             let label = match health {
                 TargetHealth::Available => item.name.clone(),
                 TargetHealth::Missing => format!("{} (missing)", item.name),
@@ -314,11 +362,21 @@ impl Render for FenceView {
                 })
                 .text_color(text_col)
                 .on_mouse_down(
-                    gpui::MouseButton::Left,
-                    cx.listener(move |this, _, _, _| {
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&this.focus_handle, cx);
                         if let Some(ref cb) = this.on_launch {
-                            cb(&item_id);
+                            cb(&item_id_left);
                         }
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&this.focus_handle, cx);
+                        this.open_tag_editor(&item_id_right, cx);
                     }),
                 )
                 .child(label);
@@ -340,19 +398,54 @@ impl Render for FenceView {
             grid = grid.child(card);
         }
 
-        div()
+        let border_col = if self.highlighted {
+            rgba(theme.accent.to_u32_rgba())
+        } else {
+            rgba(theme.border_color.to_u32_rgba())
+        };
+
+        let mut root = div()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&this.focus_handle, cx);
+                }),
+            )
+            .on_drop(cx.listener(|this, dropped: &ExternalPaths, _window, cx| {
+                this.handle_dropped_paths(dropped.paths(), cx);
+            }))
             .size_full()
             .flex()
             .flex_col()
             .rounded(px(theme.corner_radius))
-            .border(px(theme.border_width))
-            .border_color(rgba(theme.border_color.to_u32_rgba()))
+            .border(px(if self.highlighted {
+                (theme.border_width + 1.0).max(2.0)
+            } else {
+                theme.border_width
+            }))
+            .border_color(border_col)
             .bg(rgba(theme.surface_bg.to_u32_rgba()))
             .child(header)
             .child(filter_bar)
-            .child(tag_row)
-            .child(grid)
+            .child(tag_row);
+
+        if let Some(ref editing_id) = self.editing_tags_for_item {
+            root = root.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .bg(rgba(theme.header_bg.to_u32_rgba()))
+                    .text_color(rgba(theme.accent.to_u32_rgba()))
+                    .child(format!(
+                        "Add tag for '{editing_id}' (Enter to save, Esc to cancel): #{}",
+                        self.tag_draft
+                    )),
+            );
+        }
+
+        root.child(grid)
     }
 }

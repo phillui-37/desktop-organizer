@@ -137,7 +137,10 @@ pub fn save_toml_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), Stor
         source,
     })?;
 
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
     fs::create_dir_all(parent).map_err(|source| StorageError::Io {
         path: parent.to_path_buf(),
         source,

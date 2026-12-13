@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Target operating system for config path and launcher resolution.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -20,6 +20,29 @@ impl HostOs {
     }
 }
 
+/// Expand a leading `~` or `~/` using `home_dir`.
+pub fn expand_tilde(path: &Path, home_dir: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if raw == "~" {
+        return home_dir.to_path_buf();
+    }
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        return home_dir.join(rest);
+    }
+    path.to_path_buf()
+}
+
+/// Best-effort current user home directory.
+pub fn current_home_dir() -> PathBuf {
+    std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+}
+
 /// Environment snapshot used to deterministically resolve config and runtime paths.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathEnv {
@@ -39,15 +62,10 @@ impl PathEnv {
                 .filter(|v| !v.is_empty())
         };
 
-        let home_dir = env_non_empty("HOME")
-            .or_else(|| env_non_empty("USERPROFILE"))
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
-
         Self {
             config_dir_override: env_non_empty("DESKTOP_ORGANIZER_CONFIG_DIR").map(PathBuf::from),
             xdg_config_home: env_non_empty("XDG_CONFIG_HOME").map(PathBuf::from),
-            home_dir,
+            home_dir: current_home_dir(),
             device_env: env_non_empty("DESKTOP_ORGANIZER_DEVICE"),
             runtime_dir: env_non_empty("XDG_RUNTIME_DIR").map(PathBuf::from),
         }
@@ -67,18 +85,6 @@ pub struct ConfigPaths {
 }
 
 impl ConfigPaths {
-    /// Resolve all config and per-device paths.
-    ///
-    /// Root precedence:
-    /// 1. `$DESKTOP_ORGANIZER_CONFIG_DIR`
-    /// 2. `$XDG_CONFIG_HOME/desktop-organizer`
-    /// 3. OS default (`~/Library/Application Support/desktop-organizer` on macOS,
-    ///    `~/.config/desktop-organizer` on Linux)
-    ///
-    /// Device directory precedence:
-    /// 1. `$DESKTOP_ORGANIZER_DEVICE`
-    /// 2. `config_device_profile` from `config.toml`
-    /// 3. `root` directly (single-device layout)
     pub fn resolve(env: &PathEnv, os: HostOs, config_device_profile: Option<&str>) -> Self {
         let root = if let Some(ref override_dir) = env.config_dir_override {
             override_dir.clone()
@@ -107,17 +113,28 @@ impl ConfigPaths {
             None => root.clone(),
         };
 
-        let runtime_base = env
-            .runtime_dir
-            .clone()
-            .unwrap_or_else(std::env::temp_dir);
+        let socket_path = if let Some(ref rt) = env.runtime_dir {
+            rt.join("desktop-organizer.sock")
+        } else {
+            let user_tag = std::env::var("USER")
+                .or_else(|_| std::env::var("USERNAME"))
+                .ok()
+                .map(|u| {
+                    u.chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                        .collect::<String>()
+                })
+                .filter(|u| !u.is_empty())
+                .unwrap_or_else(|| "default".to_string());
+            std::env::temp_dir().join(format!("desktop-organizer-{user_tag}.sock"))
+        };
 
         Self {
             config_file: root.join("config.toml"),
             themes_dir: root.join("themes"),
             groups_file: device_dir.join("groups.toml"),
             monitors_file: device_dir.join("monitors.toml"),
-            socket_path: runtime_base.join("desktop-organizer.sock"),
+            socket_path,
             root,
             device_dir,
         }

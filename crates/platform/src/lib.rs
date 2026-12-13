@@ -89,8 +89,22 @@ pub trait TrayBackend: Send + Sync {
     fn rebuild_menu(&mut self, hidden_groups: &[(String, String)]);
 }
 
-/// Apply OS-level startup policy (e.g. macOS `LSUIElement` / `ActivationPolicy::Accessory`).
-pub fn configure_daemon_process_policy() {
+/// Construct the default window backend for the current OS.
+pub fn default_window_backend() -> Box<dyn DesktopWindowBackend> {
     #[cfg(target_os = "macos")]
-    macos::set_accessory_activation_policy();
+    {
+        Box::new(macos::MacOsWindowBackend)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            Box::new(linux_wayland::LinuxWaylandBackend::default())
+        } else {
+            Box::new(linux_x11::LinuxX11Backend)
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Box::new(stub::StubWindowBackend::default())
+    }
 }

@@ -41,6 +41,10 @@ pub fn parse_hex_color(input: &str) -> Result<RgbaColor, ThemeError> {
         .strip_prefix('#')
         .ok_or_else(|| ThemeError::InvalidColor(input.to_string()))?;
 
+    if !hex.is_ascii() {
+        return Err(ThemeError::InvalidColor(input.to_string()));
+    }
+
     let parse_byte = |slice: &str| {
         u8::from_str_radix(slice, 16).map_err(|_| ThemeError::InvalidColor(input.to_string()))
     };

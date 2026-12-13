@@ -1,7 +1,9 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::paths::{current_home_dir, expand_tilde};
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -86,23 +88,32 @@ pub fn evaluate_target_health(
     target: &LaunchTarget,
     known_app_ids: &HashSet<String>,
 ) -> TargetHealth {
+    evaluate_target_health_with_home(target, known_app_ids, &current_home_dir())
+}
+
+pub fn evaluate_target_health_with_home(
+    target: &LaunchTarget,
+    known_app_ids: &HashSet<String>,
+    home_dir: &Path,
+) -> TargetHealth {
     match target {
         LaunchTarget::App { app_id } => {
-            if known_app_ids.contains(app_id) || PathBuf::from(app_id).exists() {
+            let expanded = expand_tilde(Path::new(app_id), home_dir);
+            if known_app_ids.contains(app_id) || expanded.exists() {
                 TargetHealth::Available
             } else {
                 TargetHealth::Missing
             }
         }
         LaunchTarget::Portable { path, .. } => {
-            if path.is_file() {
+            if expand_tilde(path, home_dir).is_file() {
                 TargetHealth::Available
             } else {
                 TargetHealth::Missing
             }
         }
         LaunchTarget::Folder { path } => {
-            if path.is_dir() {
+            if expand_tilde(path, home_dir).is_dir() {
                 TargetHealth::Available
             } else {
                 TargetHealth::Missing

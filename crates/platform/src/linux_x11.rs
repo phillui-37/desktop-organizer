@@ -1,13 +1,17 @@
-//! Linux X11 backend: applies EWMH `_NET_WM_WINDOW_TYPE_DESKTOP` and
-//! `_NET_WM_STATE_{BELOW,STICKY,SKIP_TASKBAR,SKIP_PAGER}` via `x11rb` on GPUI X11 windows.
+//! Linux X11 backend: applies EWMH `_NET_WM_WINDOW_TYPE_DESKTOP` (with withdraw/remap
+//! for already-mapped GPUI windows) and `_NET_WM_STATE` ClientMessage events via `x11rb`.
 
 use desktop_organizer_core::state::{ConnectedMonitor, LayerShellCapability};
 use raw_window_handle::RawWindowHandle;
 use x11rb::connection::Connection;
-use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, PropMode};
+use x11rb::protocol::xproto::{
+    AtomEnum, ClientMessageData, ClientMessageEvent, ConnectionExt, EventMask, PropMode,
+};
 use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
 
 use crate::{DesktopWindowBackend, PlatformError, SurfaceVisualOptions, WindowRole};
+
+const NET_WM_STATE_ADD: u32 = 1;
 
 pub struct LinuxX11Backend;
 
@@ -17,6 +21,32 @@ fn intern(conn: &impl Connection, name: &[u8]) -> Result<u32, PlatformError> {
         .reply()
         .map(|r| r.atom)
         .map_err(|e| PlatformError::Backend(e.to_string()))
+}
+
+fn send_wm_state_add(
+    conn: &impl Connection,
+    root: u32,
+    window: u32,
+    wm_state: u32,
+    atom1: u32,
+    atom2: u32,
+) -> Result<(), PlatformError> {
+    let event = ClientMessageEvent {
+        response_type: x11rb::protocol::xproto::CLIENT_MESSAGE_EVENT,
+        format: 32,
+        sequence: 0,
+        window,
+        type_: wm_state,
+        data: ClientMessageData::from([NET_WM_STATE_ADD, atom1, atom2, 1, 0]),
+    };
+    conn.send_event(
+        false,
+        root,
+        EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+        event,
+    )
+    .map_err(|e| PlatformError::Backend(e.to_string()))?;
+    Ok(())
 }
 
 impl DesktopWindowBackend for LinuxX11Backend {
@@ -44,8 +74,9 @@ impl DesktopWindowBackend for LinuxX11Backend {
             return Err(PlatformError::UnsupportedHandle);
         };
         let x_win = xcb.window.get();
-        let (conn, _) =
+        let (conn, screen_num) =
             x11rb::connect(None).map_err(|e| PlatformError::Backend(e.to_string()))?;
+        let root = conn.setup().roots[screen_num].root;
 
         let wm_type = intern(&conn, b"_NET_WM_WINDOW_TYPE")?;
         let wm_state = intern(&conn, b"_NET_WM_STATE")?;
@@ -58,6 +89,9 @@ impl DesktopWindowBackend for LinuxX11Backend {
                 let skip_taskbar = intern(&conn, b"_NET_WM_STATE_SKIP_TASKBAR")?;
                 let skip_pager = intern(&conn, b"_NET_WM_STATE_SKIP_PAGER")?;
 
+                // GPUI maps windows before invoking the open_window callback; withdraw, apply
+                // desktop window type + state hints, then remap so EWMH WMs honor them.
+                let _ = conn.unmap_window(x_win);
                 conn.change_property32(
                     PropMode::REPLACE,
                     x_win,
@@ -74,18 +108,14 @@ impl DesktopWindowBackend for LinuxX11Backend {
                     &[below, sticky, skip_taskbar, skip_pager],
                 )
                 .map_err(|e| PlatformError::Backend(e.to_string()))?;
+                let _ = conn.map_window(x_win);
+                send_wm_state_add(&conn, root, x_win, wm_state, below, sticky)?;
+                send_wm_state_add(&conn, root, x_win, wm_state, skip_taskbar, skip_pager)?;
             }
             WindowRole::UnifiedOverlay => {
                 let above = intern(&conn, b"_NET_WM_STATE_ABOVE")?;
                 let skip_taskbar = intern(&conn, b"_NET_WM_STATE_SKIP_TASKBAR")?;
-                conn.change_property32(
-                    PropMode::REPLACE,
-                    x_win,
-                    wm_state,
-                    AtomEnum::ATOM,
-                    &[above, skip_taskbar],
-                )
-                .map_err(|e| PlatformError::Backend(e.to_string()))?;
+                send_wm_state_add(&conn, root, x_win, wm_state, above, skip_taskbar)?;
             }
             WindowRole::Manager => {}
         }

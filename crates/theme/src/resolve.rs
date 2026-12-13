@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use desktop_organizer_core::config::BlurMode;
+use desktop_organizer_core::config::{AppConfig, BlurMode};
 use desktop_organizer_core::groups::GroupThemeOverride;
 
 use crate::schema::{RgbaColor, ThemeError, ThemePack, parse_hex_color};
@@ -21,6 +21,24 @@ pub struct ResolvedTheme {
     pub font_family: String,
     pub icon_size: f32,
     pub grid_gap: f32,
+}
+
+/// Resolve a `ThemePack` + global `AppConfig` defaults + optional per-group `GroupThemeOverride`.
+pub fn resolve_theme_with_config(
+    active: &ThemePack,
+    themes: &BTreeMap<String, ThemePack>,
+    config: &AppConfig,
+    override_cfg: Option<&GroupThemeOverride>,
+) -> Result<ResolvedTheme, ThemeError> {
+    let mut resolved = resolve_theme(active, themes, override_cfg)?;
+    if override_cfg.and_then(|o| o.opacity).is_none() && (active.name == "dark" || active.name == "light") {
+        let opacity = config.default_opacity.clamp(0.0, 1.0);
+        resolved.opacity = opacity;
+        resolved.surface_bg = resolved.surface_bg.with_alpha_f32(opacity);
+        resolved.header_bg = resolved.header_bg.with_alpha_f32((opacity + 0.08).min(1.0));
+        resolved.blur_mode = config.blur_mode;
+    }
+    Ok(resolved)
 }
 
 /// Resolve a `ThemePack` + optional per-group `GroupThemeOverride` into concrete RGBA colors.

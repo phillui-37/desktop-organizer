@@ -1,12 +1,14 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use desktop_organizer_core::groups::FenceGroup;
 use desktop_organizer_core::state::{OverlayBoardPlan, OverlayKind};
 use desktop_organizer_theme::resolve::ResolvedTheme;
-use gpui::{Context, Entity, FocusHandle, KeyDownEvent, Window, div, prelude::*, px, rgba};
+use gpui::{
+    Context, Entity, FocusHandle, KeyDownEvent, MouseButton, Window, div, prelude::*, px, rgba,
+};
 
-use crate::fence_view::{FenceView, LaunchCallback};
+use crate::fence_view::{FenceView, GroupChangedCallback, LaunchCallback};
 
 pub type DismissCallback = Arc<dyn Fn() + Send + Sync>;
 
@@ -21,35 +23,46 @@ pub struct OverlayBoardView {
 }
 
 impl OverlayBoardView {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         plan: OverlayBoardPlan,
         all_groups: &[FenceGroup],
-        theme: ResolvedTheme,
+        default_theme: ResolvedTheme,
+        per_group_themes: &BTreeMap<String, ResolvedTheme>,
         known_app_ids: HashSet<String>,
         on_launch: Option<LaunchCallback>,
+        on_group_changed: Option<GroupChangedCallback>,
         on_dismiss: Option<DismissCallback>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let allowed_ids: Vec<String> = match &plan.kind {
-            OverlayKind::Peek { group_ids, .. } | OverlayKind::HiddenAll { group_ids } => {
-                group_ids.clone()
-            }
-            OverlayKind::HiddenGroup { group_id } => vec![group_id.clone()],
+        let (allowed_ids, focused_id): (Vec<String>, Option<String>) = match &plan.kind {
+            OverlayKind::Peek {
+                group_ids,
+                focused_group_id,
+            } => (group_ids.clone(), focused_group_id.clone()),
+            OverlayKind::HiddenAll { group_ids } => (group_ids.clone(), None),
+            OverlayKind::HiddenGroup { group_id } => (vec![group_id.clone()], Some(group_id.clone())),
         };
 
         let mut fences = Vec::new();
         let mut rendered_ids = Vec::new();
         for id in &allowed_ids {
             if let Some(group) = all_groups.iter().find(|g| &g.id == id) {
+                let theme = per_group_themes
+                    .get(&group.id)
+                    .cloned()
+                    .unwrap_or_else(|| default_theme.clone());
+                let is_focused = focused_id.as_deref() == Some(group.id.as_str());
                 let entity = cx.new(|cx| {
                     FenceView::new(
                         group.clone(),
-                        theme.clone(),
+                        theme,
                         known_app_ids.clone(),
                         on_launch.clone(),
-                        None,
+                        on_group_changed.clone(),
                         cx,
                     )
+                    .with_highlighted(is_focused)
                 });
                 fences.push(entity);
                 rendered_ids.push(group.id.clone());
@@ -73,7 +86,18 @@ impl OverlayBoardView {
         self.rendered_ids.clone()
     }
 
-    pub fn trigger_escape(&mut self, _cx: &mut Context<Self>) {
+    pub fn fences(&self) -> &[Entity<FenceView>] {
+        &self.fences
+    }
+
+    pub fn trigger_escape(&mut self, cx: &mut Context<Self>) {
+        // First give any child fence with an active filter or tag edit a chance to clear locally.
+        for fence in &self.fences {
+            let consumed = fence.update(cx, |f, cx| f.handle_escape_local(cx));
+            if consumed {
+                return;
+            }
+        }
         if let Some(ref cb) = self.on_dismiss {
             cb();
         }
@@ -94,31 +118,30 @@ impl OverlayBoardView {
 impl Render for OverlayBoardView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = match &self.plan.kind {
-            OverlayKind::Peek { .. } => "Peek — Active Desktop Groups",
-            OverlayKind::HiddenGroup { .. } => "Hidden Group",
-            OverlayKind::HiddenAll { .. } => "Hidden Groups",
+            OverlayKind::Peek { .. } => "Peek — Active Desktop Groups (Esc to close)",
+            OverlayKind::HiddenGroup { .. } => "Hidden Group (Esc to close)",
+            OverlayKind::HiddenAll { .. } => "Hidden Groups (Esc to close)",
         };
 
         let mut board = div()
             .flex()
             .flex_wrap()
             .gap(px(16.0))
-            .p(px(20.0));
+            .p(px(20.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                // Keep clicks inside the board container from dismissing the backdrop.
+                cx.stop_propagation();
+            });
 
         for fence in &self.fences {
-            board = board.child(
-                div()
-                    .w(px(340.0))
-                    .h(px(280.0))
-                    .child(fence.clone()),
-            );
+            board = board.child(div().w(px(340.0)).h(px(280.0)).child(fence.clone()));
         }
 
         div()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_mouse_down(
-                gpui::MouseButton::Left,
+                MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.trigger_escape(cx);
                 }),

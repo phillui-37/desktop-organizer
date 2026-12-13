@@ -1,29 +1,35 @@
-//! macOS AppKit backend: LSUIElement accessory policy, desktop window level
-//! (`kCGDesktopIconWindowLevel`), and full-screen Space auxiliary overlay panel.
+//! macOS AppKit backend: desktop window level (`kCGDesktopIconWindowLevel`) and
+//! full-screen Space auxiliary overlay panel.
+//!
+//! Note: `LSUIElement` / `ActivationPolicy::Accessory` is applied via GPUI's native
+//! `App::set_activation_policy(gpui::ActivationPolicy::Accessory)` inside `application().run(...)`
+//! so Cocoa's `NSApp` singleton is always initialized as `GPUIApplication`.
 
 use desktop_organizer_core::state::{ConnectedMonitor, LayerShellCapability};
 use objc2::MainThreadMarker;
-use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSScreen, NSView, NSWindowCollectionBehavior,
-};
+use objc2::rc::Retained;
+use objc2_app_kit::{NSScreen, NSView, NSWindowCollectionBehavior};
+use objc2_foundation::{NSNumber, NSString};
 use raw_window_handle::RawWindowHandle;
 
 use crate::{DesktopWindowBackend, PlatformError, SurfaceVisualOptions, WindowRole};
 
-// CoreGraphics `CGWindowLevelForKey(kCGDesktopIconWindowLevelKey)` constant (-2147483623 / kCGDesktopWindowLevel + 20).
+// CoreGraphics `CGWindowLevelForKey(kCGDesktopIconWindowLevelKey)` (-2147483623 + 20).
 const K_CG_DESKTOP_ICON_WINDOW_LEVEL: isize = -2147483623 + 20;
 const NS_FLOATING_WINDOW_LEVEL: isize = 3;
 
-/// Switch the running macOS process to Accessory (`LSUIElement`) mode so it stays out of
-/// the Dock/Cmd+Tab and allows non-activating overlay panels above full-screen Spaces.
-pub fn set_accessory_activation_policy() {
-    if let Some(mtm) = MainThreadMarker::new() {
-        let app = NSApplication::sharedApplication(mtm);
-        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-    }
-}
-
 pub struct MacOsWindowBackend;
+
+fn stable_screen_id(screen: &NSScreen, fallback_idx: usize) -> String {
+    let desc = screen.deviceDescription();
+    let key = NSString::from_str("NSScreenNumber");
+    if let Some(obj) = desc.objectForKey(&key) {
+        if let Ok(num) = obj.downcast::<NSNumber>() {
+            return format!("macos-display-{}", num.unsignedIntValue());
+        }
+    }
+    format!("macos-display-idx-{fallback_idx}")
+}
 
 impl DesktopWindowBackend for MacOsWindowBackend {
     fn layer_shell_capability(&self) -> LayerShellCapability {
@@ -36,16 +42,15 @@ impl DesktopWindowBackend for MacOsWindowBackend {
         };
         let screens = NSScreen::screens(mtm);
         let main = NSScreen::mainScreen(mtm);
+        let main_ptr = main.as_ref().map(Retained::as_ptr);
         screens
             .iter()
             .enumerate()
             .map(|(idx, screen)| {
                 let frame = screen.frame();
-                let is_active = main
-                    .as_ref()
-                    .is_some_and(|m| std::ptr::eq(&*m, &*screen));
+                let is_active = main_ptr.is_some_and(|p| std::ptr::eq(p, Retained::as_ptr(&screen)));
                 ConnectedMonitor {
-                    id: format!("macos-screen-{idx}"),
+                    id: stable_screen_id(&screen, idx),
                     width: frame.size.width.max(1.0) as u32,
                     height: frame.size.height.max(1.0) as u32,
                     is_active,
@@ -61,15 +66,22 @@ impl DesktopWindowBackend for MacOsWindowBackend {
         role: WindowRole,
         _visual: SurfaceVisualOptions,
     ) -> Result<(), PlatformError> {
+        let Some(_mtm) = MainThreadMarker::new() else {
+            return Err(PlatformError::Backend(
+                "configure_surface must be called on the macOS main thread".into(),
+            ));
+        };
         let RawWindowHandle::AppKit(appkit) = handle else {
             return Err(PlatformError::UnsupportedHandle);
         };
 
-        // SAFETY: GPUI's MacWindow returns a valid `NSView` pointer on the main thread.
+        // SAFETY: Verified on macOS main thread; GPUI's MacWindow returns a valid `NSView` pointer.
         unsafe {
             let ns_view: &NSView = &*(appkit.ns_view.as_ptr().cast::<NSView>());
             let Some(window) = ns_view.window() else {
-                return Err(PlatformError::Backend("NSView has no parent NSWindow".into()));
+                return Err(PlatformError::Backend(
+                    "NSView has no parent NSWindow".into(),
+                ));
             };
             match role {
                 WindowRole::NormalDesktop => {

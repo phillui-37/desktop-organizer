@@ -62,6 +62,7 @@ pub enum StateEvent {
     DismissOverlay,
     ItemLaunched { group_id: String },
     MonitorsChanged(Vec<ConnectedMonitor>),
+    LayerShellDegraded,
     ConfigReloaded {
         config: AppConfig,
         groups: GroupsFile,
@@ -190,6 +191,9 @@ impl DesktopStateMachine {
             StateEvent::MonitorsChanged(connected) => {
                 self.connected_monitors = connected;
             }
+            StateEvent::LayerShellDegraded => {
+                self.capability = LayerShellCapability::UnsupportedGnomeFallback;
+            }
             StateEvent::ConfigReloaded {
                 config,
                 groups,
@@ -198,13 +202,30 @@ impl DesktopStateMachine {
                 self.config = config;
                 self.groups = groups;
                 self.monitors = monitors;
-                if let ActiveOverlay::HiddenGroup { ref group_id } = self.active_overlay {
-                    let still_hidden = self
-                        .find_group(group_id)
-                        .is_some_and(|g| g.visibility == GroupVisibility::Hidden);
-                    if !still_hidden {
-                        self.active_overlay = ActiveOverlay::None;
+                match &mut self.active_overlay {
+                    ActiveOverlay::HiddenGroup { group_id } => {
+                        let still_hidden = self
+                            .groups
+                            .groups
+                            .iter()
+                            .any(|g| &g.id == group_id && g.visibility == GroupVisibility::Hidden);
+                        if !still_hidden {
+                            self.active_overlay = ActiveOverlay::None;
+                        }
                     }
+                    ActiveOverlay::Peek { focused_group_id } => {
+                        if let Some(ref fid) = *focused_group_id {
+                            let still_normal = self
+                                .groups
+                                .groups
+                                .iter()
+                                .any(|g| &g.id == fid && g.visibility == GroupVisibility::Normal);
+                            if !still_normal {
+                                *focused_group_id = None;
+                            }
+                        }
+                    }
+                    ActiveOverlay::None | ActiveOverlay::HiddenAll => {}
                 }
             }
         }

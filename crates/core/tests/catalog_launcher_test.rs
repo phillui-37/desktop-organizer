@@ -5,8 +5,10 @@ use desktop_organizer_core::catalog::{
     discover_apps, item_from_dropped_path, item_from_url, parse_desktop_entry,
     parse_macos_app_bundle,
 };
-use desktop_organizer_core::groups::LaunchTarget;
-use desktop_organizer_core::launcher::{LaunchError, build_launch_plan};
+use desktop_organizer_core::groups::{LaunchTarget, TargetHealth, evaluate_target_health_with_home};
+use desktop_organizer_core::launcher::{
+    LaunchError, build_launch_plan, build_launch_plan_with_home,
+};
 use desktop_organizer_core::paths::HostOs;
 use tempfile::tempdir;
 
@@ -162,4 +164,39 @@ fn build_launch_plan_returns_target_not_found_for_missing_portable_binary() {
     )
     .unwrap_err();
     assert!(matches!(bad_url, LaunchError::InvalidUrl(_)));
+}
+
+#[test]
+fn tilde_paths_terminal_portable_and_empty_cwd_are_handled_cleanly() {
+    let fake_home = tempdir().unwrap();
+    let proj = fake_home.path().join("Projects");
+    fs::create_dir_all(&proj).unwrap();
+    let script = fake_home.path().join("tool.sh");
+    fs::write(&script, "#!/bin/sh\n").unwrap();
+
+    let known = std::collections::HashSet::new();
+    let folder_target = LaunchTarget::Folder {
+        path: PathBuf::from("~/Projects"),
+    };
+    assert_eq!(
+        evaluate_target_health_with_home(&folder_target, &known, fake_home.path()),
+        TargetHealth::Available
+    );
+    let folder_plan =
+        build_launch_plan_with_home(&folder_target, HostOs::Linux, fake_home.path()).unwrap();
+    assert_eq!(folder_plan.program, "xdg-open");
+    assert_eq!(folder_plan.args, vec![proj.to_string_lossy().into_owned()]);
+
+    let term_target = LaunchTarget::Portable {
+        path: PathBuf::from("~/tool.sh"),
+        args: vec!["--run".into()],
+        cwd: Some(PathBuf::from("")),
+        terminal: true,
+    };
+    let term_plan =
+        build_launch_plan_with_home(&term_target, HostOs::MacOs, fake_home.path()).unwrap();
+    assert_eq!(term_plan.program, "/usr/bin/open");
+    assert_eq!(term_plan.args[0], "-a");
+    assert_eq!(term_plan.args[1], "Terminal");
+    assert!(term_plan.cwd.is_none());
 }

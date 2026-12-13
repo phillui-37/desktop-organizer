@@ -229,3 +229,53 @@ fn gnome_wayland_unsupported_layer_shell_degrades_cleanly_while_peek_and_hidden_
         }
     );
 }
+
+#[test]
+fn config_reload_prunes_peek_focused_group_id_if_changed_to_hidden() {
+    let groups = GroupsFile {
+        groups: vec![
+            group("dev", GroupVisibility::Normal, None),
+            group("notes", GroupVisibility::Normal, None),
+        ],
+    };
+    let mut sm = DesktopStateMachine::new(
+        AppConfig::default(),
+        groups,
+        MonitorsFile::default(),
+        vec![monitor("DP-1", true, true)],
+        LayerShellCapability::Supported,
+    );
+
+    let focused = sm.apply(StateEvent::ToggleGroup("notes".into()));
+    assert_eq!(
+        focused.overlay_board.unwrap().kind,
+        OverlayKind::Peek {
+            group_ids: vec!["dev".into(), "notes".into()],
+            focused_group_id: Some("notes".into()),
+        }
+    );
+
+    // Reload where `notes` becomes Hidden: must not leak into Peek.focused_group_id.
+    let reloaded = sm.apply(StateEvent::ConfigReloaded {
+        config: AppConfig::default(),
+        groups: GroupsFile {
+            groups: vec![
+                group("dev", GroupVisibility::Normal, None),
+                group("notes", GroupVisibility::Hidden, None),
+            ],
+        },
+        monitors: MonitorsFile::default(),
+    });
+    assert_eq!(
+        reloaded.overlay_board.unwrap().kind,
+        OverlayKind::Peek {
+            group_ids: vec!["dev".into()],
+            focused_group_id: None,
+        }
+    );
+
+    // Runtime LayerShellDegraded event switches capability cleanly.
+    let degraded = sm.apply(StateEvent::LayerShellDegraded);
+    assert!(degraded.desktop_pinning_degraded);
+    assert!(degraded.normal_surfaces.is_empty());
+}

@@ -34,6 +34,7 @@ impl ConfigWatcher {
         })?;
 
         for path in paths {
+            let _ = std::fs::create_dir_all(&path);
             if path.exists() {
                 watcher.watch(&path, RecursiveMode::Recursive)?;
             }

@@ -2,7 +2,6 @@ use std::process::ExitCode;
 
 use desktop_organizer_core::ipc::{BindOutcome, IpcCommand, bind_single_instance, send_command};
 use desktop_organizer_core::paths::ConfigPaths;
-use desktop_organizer_platform::configure_daemon_process_policy;
 use desktop_organizer_ui::app::run_daemon;
 
 fn main() -> ExitCode {
@@ -13,7 +12,6 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(BindOutcome::Bound(listener)) => {
-            configure_daemon_process_policy();
             run_daemon(paths, listener);
             ExitCode::SUCCESS
         }
