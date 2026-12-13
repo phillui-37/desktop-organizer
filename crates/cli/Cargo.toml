@@ -1,0 +1,12 @@
+[package]
+name = "desktop-organizer-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "desktop-organizer"
+path = "src/main.rs"
+
+[dependencies]
+desktop-organizer-core = { path = "../core" }
