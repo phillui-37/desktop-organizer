@@ -19,7 +19,7 @@ use desktop_organizer_core::state::{
 };
 use desktop_organizer_platform::watcher::ConfigWatcher;
 use desktop_organizer_platform::{
-    DesktopWindowBackend, SurfaceVisualOptions, WindowRole, default_window_backend,
+    DesktopWindowBackend, SurfaceBounds, SurfaceVisualOptions, WindowRole, default_window_backend,
 };
 use desktop_organizer_theme::resolve::{ResolvedTheme, resolve_theme_with_config};
 use desktop_organizer_theme::schema::{ThemePack, builtin_dark_theme, load_theme_packs};
@@ -512,6 +512,12 @@ fn reconcile_surfaces(
         let visual = SurfaceVisualOptions {
             opacity: theme.opacity,
             blur_mode: theme.blur_mode,
+            bounds: Some(SurfaceBounds {
+                x: surface.geometry.x,
+                y: surface.geometry.y,
+                width: surface.geometry.width,
+                height: surface.geometry.height,
+            }),
         };
         let known = (**known_app_ids).clone();
         let launch_group = group.clone();
@@ -580,6 +586,7 @@ fn reconcile_surfaces(
             let visual = SurfaceVisualOptions {
                 opacity: default_theme.opacity,
                 blur_mode: default_theme.blur_mode,
+                bounds: None,
             };
             let opts = overlay_board_window_options(&default_theme, plan.desktop_pinning_degraded);
             let all_groups = groups.clone();

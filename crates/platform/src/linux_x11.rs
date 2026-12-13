@@ -5,7 +5,8 @@ use desktop_organizer_core::state::{ConnectedMonitor, LayerShellCapability};
 use raw_window_handle::RawWindowHandle;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageData, ClientMessageEvent, ConnectionExt, EventMask, PropMode,
+    AtomEnum, ClientMessageData, ClientMessageEvent, ConfigureWindowAux, ConnectionExt, EventMask,
+    PropMode,
 };
 use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
 
@@ -68,7 +69,7 @@ impl DesktopWindowBackend for LinuxX11Backend {
         &self,
         handle: RawWindowHandle,
         role: WindowRole,
-        _visual: SurfaceVisualOptions,
+        visual: SurfaceVisualOptions,
     ) -> Result<(), PlatformError> {
         let RawWindowHandle::Xcb(xcb) = handle else {
             return Err(PlatformError::UnsupportedHandle);
@@ -117,6 +118,14 @@ impl DesktopWindowBackend for LinuxX11Backend {
                 )
                 .map_err(|e| PlatformError::Backend(e.to_string()))?;
                 let _ = conn.map_window(x_win);
+                if let Some(bounds) = visual.bounds {
+                    let aux = ConfigureWindowAux::new()
+                        .x(bounds.x)
+                        .y(bounds.y)
+                        .width(bounds.width)
+                        .height(bounds.height);
+                    let _ = conn.configure_window(x_win, &aux);
+                }
                 send_wm_state_add(&conn, root, x_win, wm_state, below, sticky)?;
                 send_wm_state_add(&conn, root, x_win, wm_state, skip_taskbar, skip_pager)?;
             }

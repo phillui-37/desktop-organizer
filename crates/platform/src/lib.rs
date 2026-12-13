@@ -1,3 +1,4 @@
+pub mod appearance;
 pub mod stub;
 pub mod watcher;
 
@@ -24,10 +25,19 @@ pub enum WindowRole {
     Manager,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct SurfaceBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct SurfaceVisualOptions {
     pub opacity: f32,
     pub blur_mode: BlurMode,
+    pub bounds: Option<SurfaceBounds>,
 }
 
 #[derive(Debug, Error)]
