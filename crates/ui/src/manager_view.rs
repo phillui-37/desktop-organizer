@@ -192,13 +192,25 @@ impl ManagerView {
         cx: &mut Context<Self>,
     ) {
         if let Some(group) = self.groups.iter_mut().find(|g| g.id == group_id) {
+            let target = LaunchTarget::App {
+                app_id: entry.app_id.clone(),
+            };
+            if group.items.iter().any(|existing| existing.target == target) {
+                return;
+            }
+            let mut n = group.items.len() + 1;
+            let unique_id = loop {
+                let cand = format!("app-{n}");
+                if !group.items.iter().any(|existing| existing.id == cand) {
+                    break cand;
+                }
+                n += 1;
+            };
             group.items.push(GroupItem {
-                id: format!("app-{}", group.items.len() + 1),
+                id: unique_id,
                 name: entry.name.clone(),
                 tags: vec![],
-                target: LaunchTarget::App {
-                    app_id: entry.app_id.clone(),
-                },
+                target,
                 icon: entry.icon.clone(),
             });
             self.persist_groups();

@@ -73,7 +73,9 @@ fn withdraw_window(conn: &impl Connection, root: u32, x_win: u32) -> Result<(), 
     );
     conn.flush()
         .map_err(|e| PlatformError::Backend(e.to_string()))?;
-    let _ = conn.get_input_focus().and_then(|c| c.reply());
+    if let Ok(cookie) = conn.get_input_focus() {
+        let _ = cookie.reply();
+    }
     Ok(())
 }
 

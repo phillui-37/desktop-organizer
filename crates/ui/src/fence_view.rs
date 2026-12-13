@@ -9,7 +9,9 @@ use desktop_organizer_core::groups::{
 };
 use desktop_organizer_core::icons::item_monogram;
 use desktop_organizer_core::inbox::DESKTOP_INBOX_GROUP_ID;
-use desktop_organizer_core::state::{MIN_FENCE_HEIGHT, MIN_FENCE_WIDTH};
+use desktop_organizer_core::state::{
+    FENCE_GRID_SNAP, MAX_FENCE_DIM, MIN_FENCE_HEIGHT, MIN_FENCE_WIDTH, snap_to_grid,
+};
 use desktop_organizer_core::tags::{add_tag, collect_group_tags, remove_tag};
 use desktop_organizer_theme::resolve::ResolvedTheme;
 use gpui::{
@@ -126,14 +128,17 @@ impl FenceView {
         self.geometry
     }
 
-    /// Apply a drag-move delta `(dx, dy)` and emit `on_geometry_changed`.
+    /// Apply a drag-move delta `(dx, dy)` (snapped to grid) and emit `on_geometry_changed` if changed.
     pub fn apply_drag_delta(&mut self, dx: i32, dy: i32, cx: &mut Context<Self>) {
         if dx == 0 && dy == 0 {
             return;
         }
         let (x, y, w, h) = self.geometry;
-        let nx = x + dx;
-        let ny = y + dy;
+        let nx = snap_to_grid(x + dx, FENCE_GRID_SNAP);
+        let ny = snap_to_grid(y + dy, FENCE_GRID_SNAP);
+        if (nx, ny) == (x, y) {
+            return;
+        }
         self.geometry = (nx, ny, w, h);
         if let Some(ref cb) = self.on_geometry_changed {
             cb(&self.group.id, nx, ny, w, h);
@@ -141,19 +146,54 @@ impl FenceView {
         cx.notify();
     }
 
-    /// Apply a resize delta `(dw, dh)` (clamped to minimum bounds) and emit `on_geometry_changed`.
+    /// Apply a resize delta `(dw, dh)` (grid-snapped & clamped) and emit `on_geometry_changed` if changed.
     pub fn apply_resize_delta(&mut self, dw: i32, dh: i32, cx: &mut Context<Self>) {
         if dw == 0 && dh == 0 {
             return;
         }
         let (x, y, w, h) = self.geometry;
-        let nw = (w as i32 + dw).max(MIN_FENCE_WIDTH as i32) as u32;
-        let nh = (h as i32 + dh).max(MIN_FENCE_HEIGHT as i32) as u32;
+        let nw = snap_to_grid(
+            (w as i32 + dw).clamp(MIN_FENCE_WIDTH as i32, MAX_FENCE_DIM as i32),
+            FENCE_GRID_SNAP,
+        )
+        .clamp(MIN_FENCE_WIDTH as i32, MAX_FENCE_DIM as i32) as u32;
+        let nh = snap_to_grid(
+            (h as i32 + dh).clamp(MIN_FENCE_HEIGHT as i32, MAX_FENCE_DIM as i32),
+            FENCE_GRID_SNAP,
+        )
+        .clamp(MIN_FENCE_HEIGHT as i32, MAX_FENCE_DIM as i32) as u32;
+        if (nw, nh) == (w, h) {
+            return;
+        }
         self.geometry = (x, y, nw, nh);
         if let Some(ref cb) = self.on_geometry_changed {
             cb(&self.group.id, x, y, nw, nh);
         }
         cx.notify();
+    }
+
+    fn finish_drag(&mut self, ev: &MouseUpEvent, cx: &mut Context<Self>) {
+        let Some(mode) = self.drag_mode.take() else {
+            return;
+        };
+        let end_x = f32::from(ev.position.x);
+        let end_y = f32::from(ev.position.y);
+        match mode {
+            DragMode::Move { start_x, start_y } => {
+                let dx = (end_x - start_x).round() as i32;
+                let dy = (end_y - start_y).round() as i32;
+                if dx.abs() >= 4 || dy.abs() >= 4 {
+                    self.apply_drag_delta(dx, dy, cx);
+                }
+            }
+            DragMode::Resize { start_x, start_y } => {
+                let dw = (end_x - start_x).round() as i32;
+                let dh = (end_y - start_y).round() as i32;
+                if dw.abs() >= 4 || dh.abs() >= 4 {
+                    self.apply_resize_delta(dw, dh, cx);
+                }
+            }
+        }
     }
 
     pub fn is_rolled_up(&self) -> bool {
@@ -505,35 +545,38 @@ impl Render for FenceView {
             };
 
             let icon_sz = theme.icon_size.clamp(24.0, 48.0);
+            let (badge, initial) = item_monogram(&item.name, &item.target);
+            let tag_bg_u32 = theme.tag_chip_bg.to_u32_rgba();
+            let accent_u32 = theme.accent.to_u32_rgba();
+            let muted_u32 = theme.text_muted.to_u32_rgba();
+            let build_monogram = move || {
+                div()
+                    .w(px(icon_sz))
+                    .h(px(icon_sz))
+                    .rounded(px(8.0))
+                    .bg(rgba(tag_bg_u32))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .child(div().text_color(rgba(accent_u32)).child(initial.clone()))
+                    .child(div().text_xs().text_color(rgba(muted_u32)).child(badge))
+            };
             let icon_el = if let Some(path) = self.icon_paths.get(&item.id) {
                 div()
                     .w(px(icon_sz))
                     .h(px(icon_sz))
                     .rounded(px(8.0))
                     .overflow_hidden()
-                    .child(img(path.clone()).w(px(icon_sz)).h(px(icon_sz)))
+                    .child(
+                        img(path.clone())
+                            .w(px(icon_sz))
+                            .h(px(icon_sz))
+                            .object_fit(ObjectFit::Contain)
+                            .with_fallback(move || build_monogram().into_any_element()),
+                    )
             } else {
-                let (badge, initial) = item_monogram(&item.name, &item.target);
-                div()
-                    .w(px(icon_sz))
-                    .h(px(icon_sz))
-                    .rounded(px(8.0))
-                    .bg(rgba(theme.tag_chip_bg.to_u32_rgba()))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .text_color(rgba(theme.accent.to_u32_rgba()))
-                            .child(initial),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgba(theme.text_muted.to_u32_rgba()))
-                            .child(badge),
-                    )
+                build_monogram()
             };
 
             let mut text_col_box = div().flex().flex_col().child(label);
@@ -609,27 +652,13 @@ impl Render for FenceView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseUpEvent, _window, cx| {
-                    let Some(mode) = this.drag_mode.take() else {
-                        return;
-                    };
-                    let end_x = f32::from(ev.position.x);
-                    let end_y = f32::from(ev.position.y);
-                    match mode {
-                        DragMode::Move { start_x, start_y } => {
-                            let dx = (end_x - start_x).round() as i32;
-                            let dy = (end_y - start_y).round() as i32;
-                            if dx.abs() >= 4 || dy.abs() >= 4 {
-                                this.apply_drag_delta(dx, dy, cx);
-                            }
-                        }
-                        DragMode::Resize { start_x, start_y } => {
-                            let dw = (end_x - start_x).round() as i32;
-                            let dh = (end_y - start_y).round() as i32;
-                            if dw.abs() >= 4 || dh.abs() >= 4 {
-                                this.apply_resize_delta(dw, dh, cx);
-                            }
-                        }
-                    }
+                    this.finish_drag(ev, cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseUpEvent, _window, cx| {
+                    this.finish_drag(ev, cx);
                 }),
             )
             .on_drop(cx.listener(|this, dropped: &ExternalPaths, _window, cx| {
@@ -647,11 +676,7 @@ impl Render for FenceView {
                 theme.border_width
             }))
             .border_color(border_col)
-            .bg(if self.backdrop_image.is_some() {
-                rgba(0x00000000)
-            } else {
-                rgba(theme.surface_bg.to_u32_rgba())
-            });
+            .bg(rgba(theme.surface_bg.to_u32_rgba()));
 
         if let Some(ref backdrop) = self.backdrop_image {
             root = root.child(

@@ -22,6 +22,7 @@ pub struct ConnectedMonitor {
 pub const ROLL_UP_TITLEBAR_HEIGHT: u32 = 42;
 pub const MIN_FENCE_WIDTH: u32 = 220;
 pub const MIN_FENCE_HEIGHT: u32 = 140;
+pub const MAX_FENCE_DIM: u32 = 16_384;
 pub const FENCE_GRID_SNAP: i32 = 10;
 
 /// Snap an integer pixel coordinate or size to the nearest multiple of `step`.
@@ -29,7 +30,9 @@ pub fn snap_to_grid(val: i32, step: i32) -> i32 {
     if step <= 1 {
         return val;
     }
-    ((val as f64) / (step as f64)).round() as i32 * step
+    let q = ((val as f64) / (step as f64)).round() as i64;
+    q.saturating_mul(step as i64)
+        .clamp(i32::MIN as i64, i32::MAX as i64) as i32
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -267,12 +270,12 @@ impl DesktopStateMachine {
                 if is_normal {
                     let snapped_x = snap_to_grid(x, FENCE_GRID_SNAP);
                     let snapped_y = snap_to_grid(y, FENCE_GRID_SNAP);
-                    let snapped_w =
-                        snap_to_grid(width.min(i32::MAX as u32) as i32, FENCE_GRID_SNAP)
-                            .max(MIN_FENCE_WIDTH as i32) as u32;
-                    let snapped_h =
-                        snap_to_grid(height.min(i32::MAX as u32) as i32, FENCE_GRID_SNAP)
-                            .max(MIN_FENCE_HEIGHT as i32) as u32;
+                    let snapped_w = snap_to_grid(width.min(MAX_FENCE_DIM) as i32, FENCE_GRID_SNAP)
+                        .clamp(MIN_FENCE_WIDTH as i32, MAX_FENCE_DIM as i32)
+                        as u32;
+                    let snapped_h = snap_to_grid(height.min(MAX_FENCE_DIM) as i32, FENCE_GRID_SNAP)
+                        .clamp(MIN_FENCE_HEIGHT as i32, MAX_FENCE_DIM as i32)
+                        as u32;
 
                     let connected_ids: HashSet<String> = self
                         .connected_monitors

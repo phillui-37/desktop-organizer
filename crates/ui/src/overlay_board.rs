@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use desktop_organizer_core::groups::FenceGroup;
@@ -29,6 +30,7 @@ impl OverlayBoardView {
         all_groups: &[FenceGroup],
         default_theme: ResolvedTheme,
         per_group_themes: &BTreeMap<String, ResolvedTheme>,
+        per_group_icons: &BTreeMap<String, HashMap<String, PathBuf>>,
         known_app_ids: HashSet<String>,
         on_launch: Option<LaunchCallback>,
         on_group_changed: Option<GroupChangedCallback>,
@@ -53,6 +55,10 @@ impl OverlayBoardView {
                     .cloned()
                     .unwrap_or_else(|| default_theme.clone());
                 let is_focused = focused_id.as_deref() == Some(group.id.as_str());
+                let group_icons = per_group_icons
+                    .get(&group.id)
+                    .cloned()
+                    .unwrap_or_default();
                 let entity = cx.new(|cx| {
                     FenceView::new(
                         group.clone(),
@@ -63,6 +69,7 @@ impl OverlayBoardView {
                         cx,
                     )
                     .with_highlighted(is_focused)
+                    .with_icon_paths(group_icons)
                 });
                 fences.push(entity);
                 rendered_ids.push(group.id.clone());

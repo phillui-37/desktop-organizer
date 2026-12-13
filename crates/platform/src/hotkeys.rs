@@ -146,6 +146,8 @@ pub fn collect_hotkey_bindings(
 pub struct HotkeyRuntime {
     #[cfg(target_os = "linux")]
     x11_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    #[cfg(target_os = "linux")]
+    x11_thread: Option<std::thread::JoinHandle<()>>,
     #[cfg(target_os = "macos")]
     macos_guard: Option<macos_carbon::CarbonHotkeyGuard>,
 }
@@ -155,6 +157,8 @@ impl Default for HotkeyRuntime {
         Self {
             #[cfg(target_os = "linux")]
             x11_stop: None,
+            #[cfg(target_os = "linux")]
+            x11_thread: None,
             #[cfg(target_os = "macos")]
             macos_guard: None,
         }
@@ -164,8 +168,13 @@ impl Default for HotkeyRuntime {
 impl Drop for HotkeyRuntime {
     fn drop(&mut self) {
         #[cfg(target_os = "linux")]
-        if let Some(ref stop) = self.x11_stop {
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        {
+            if let Some(ref stop) = self.x11_stop {
+                stop.store(true, std::sync::atomic::Ordering::Release);
+            }
+            if let Some(handle) = self.x11_thread.take() {
+                let _ = handle.join();
+            }
         }
     }
 }
@@ -198,9 +207,15 @@ pub fn start_hotkey_listener(
     #[cfg(target_os = "linux")]
     {
         if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_some() {
-            let (x11_results, stop) = linux_x11_hotkeys::start(valid, on_trigger);
+            let (x11_results, stop, thread) = linux_x11_hotkeys::start(valid, on_trigger);
             results.extend(x11_results);
-            return (results, HotkeyRuntime { x11_stop: stop });
+            return (
+                results,
+                HotkeyRuntime {
+                    x11_stop: stop,
+                    x11_thread: thread,
+                },
+            );
         }
         for (acc, _, cmd) in valid {
             results.push(HotkeyRegistrationResult {
@@ -284,7 +299,11 @@ mod linux_x11_hotkeys {
     pub fn start(
         valid: Vec<(String, ParsedHotkey, IpcCommand)>,
         on_trigger: Arc<dyn Fn(IpcCommand) + Send + Sync>,
-    ) -> (Vec<HotkeyRegistrationResult>, Option<Arc<AtomicBool>>) {
+    ) -> (
+        Vec<HotkeyRegistrationResult>,
+        Option<Arc<AtomicBool>>,
+        Option<thread::JoinHandle<()>>,
+    ) {
         let Ok((conn, screen_num)) = x11rb::connect(None) else {
             let results = valid
                 .into_iter()
@@ -295,16 +314,17 @@ mod linux_x11_hotkeys {
                     error: Some("failed to connect to X11 display".into()),
                 })
                 .collect();
-            return (results, None);
+            return (results, None, None);
         };
 
         let setup = conn.setup();
         let root = setup.roots[screen_num].root;
         let min_kc = setup.min_keycode;
         let max_kc = setup.max_keycode;
-        let Ok(mapping) = conn
+        let Some(mapping) = conn
             .get_keyboard_mapping(min_kc, max_kc.saturating_sub(min_kc).saturating_add(1))
-            .and_then(|c| c.reply())
+            .ok()
+            .and_then(|c| c.reply().ok())
         else {
             let results = valid
                 .into_iter()
@@ -315,7 +335,7 @@ mod linux_x11_hotkeys {
                     error: Some("failed to query X11 keyboard mapping".into()),
                 })
                 .collect();
-            return (results, None);
+            return (results, None, None);
         };
 
         let syms_per_kc = mapping.keysyms_per_keycode.max(1) as usize;
@@ -351,9 +371,10 @@ mod linux_x11_hotkeys {
                 continue;
             };
             let mask = to_modmask(parsed.modifiers);
+            let mut grabbed_locks = Vec::with_capacity(lock_combos.len());
             let mut ok = true;
             for lock in lock_combos {
-                if conn
+                let grabbed = conn
                     .grab_key(
                         false,
                         root,
@@ -362,25 +383,34 @@ mod linux_x11_hotkeys {
                         GrabMode::ASYNC,
                         GrabMode::ASYNC,
                     )
-                    .is_err()
-                {
+                    .ok()
+                    .and_then(|c| c.check().ok())
+                    .is_some();
+                if grabbed {
+                    grabbed_locks.push(lock);
+                } else {
                     ok = false;
+                    break;
                 }
             }
             if ok {
                 active.push((kc, mask, cmd.clone()));
+            } else {
+                for lock in grabbed_locks {
+                    let _ = conn.ungrab_key(kc, root, ModMask::from(mask | lock));
+                }
             }
             results.push(HotkeyRegistrationResult {
                 accelerator: acc,
                 command: cmd,
                 registered: ok,
-                error: (!ok).then(|| "X11 grab_key failed".into()),
+                error: (!ok).then(|| "X11 grab_key failed (conflict or BadAccess)".into()),
             });
         }
 
         let _ = conn.flush();
         if active.is_empty() {
-            return (results, None);
+            return (results, None, None);
         }
 
         let stop = Arc::new(AtomicBool::new(false));
@@ -390,8 +420,8 @@ mod linux_x11_hotkeys {
             | u16::from(ModMask::M1)
             | u16::from(ModMask::M4);
 
-        thread::spawn(move || {
-            while !stop_thread.load(Ordering::Relaxed) {
+        let handle = thread::spawn(move || {
+            while !stop_thread.load(Ordering::Acquire) {
                 match conn.poll_for_event() {
                     Ok(Some(Event::KeyPress(ev))) => {
                         let state = u16::from(ev.state) & relevant_mask;
@@ -414,7 +444,7 @@ mod linux_x11_hotkeys {
             let _ = conn.flush();
         });
 
-        (results, Some(stop))
+        (results, Some(stop), Some(handle))
     }
 }
 
@@ -434,6 +464,8 @@ mod macos_carbon {
     const K_EVENT_HOT_KEY_PRESSED: u32 = 5;
     const K_EVENT_PARAM_DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
     const TYPE_EVENT_HOT_KEY_ID: u32 = u32::from_be_bytes(*b"hkid");
+
+    const EVENT_NOT_HANDLED_ERR: i32 = -9874;
 
     const CMD_KEY: u32 = 1 << 8;
     const SHIFT_KEY: u32 = 1 << 9;
@@ -467,7 +499,7 @@ mod macos_carbon {
         fn InstallEventHandler(
             in_target: EventTargetRef,
             in_handler: extern "C" fn(EventHandlerCallRef, EventRef, *mut c_void) -> OSStatus,
-            in_num_types: u32,
+            in_num_types: usize,
             in_list: *const EventTypeSpec,
             in_user_data: *mut c_void,
             out_ref: *mut EventHandlerRef,
@@ -535,9 +567,10 @@ mod macos_carbon {
             });
             if let Some((cmd, cb)) = hit {
                 cb(cmd);
+                return 0;
             }
         }
-        0
+        EVENT_NOT_HANDLED_ERR
     }
 
     fn to_carbon_keycode(code: HotkeyCode) -> Option<u32> {
@@ -622,10 +655,12 @@ mod macos_carbon {
 
     impl Drop for CarbonHotkeyGuard {
         fn drop(&mut self) {
-            for r in self.refs.drain(..) {
-                if !r.is_null() {
-                    unsafe {
-                        let _ = UnregisterEventHotKey(r);
+            if objc2::MainThreadMarker::new().is_some() {
+                for r in self.refs.drain(..) {
+                    if !r.is_null() {
+                        unsafe {
+                            let _ = UnregisterEventHotKey(r);
+                        }
                     }
                 }
             }
@@ -666,7 +701,7 @@ mod macos_carbon {
             return (results, None);
         }
 
-        {
+        let handler_ok = {
             let mut st = dispatch_lock().lock().unwrap();
             st.callback = Some(on_trigger);
             st.commands.clear();
@@ -690,6 +725,20 @@ mod macos_carbon {
                     st.handler_installed = true;
                 }
             }
+            st.handler_installed
+        };
+
+        if !handler_ok {
+            let results = valid
+                .into_iter()
+                .map(|(acc, _, cmd)| HotkeyRegistrationResult {
+                    accelerator: acc,
+                    command: cmd,
+                    registered: false,
+                    error: Some("InstallEventHandler failed for Carbon hotkeys".into()),
+                })
+                .collect();
+            return (results, None);
         }
 
         let mut results = Vec::with_capacity(valid.len());

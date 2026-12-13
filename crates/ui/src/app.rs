@@ -786,6 +786,22 @@ fn close_window_handle(
     }
 }
 
+fn resolve_group_icons(
+    group: &FenceGroup,
+    catalog: &[CatalogEntry],
+    os: HostOs,
+    home: &Path,
+) -> HashMap<String, PathBuf> {
+    group
+        .items
+        .iter()
+        .filter_map(|item| {
+            resolve_icon_path(item.icon.as_deref(), &item.target, catalog, os, home)
+                .map(|p| (item.id.clone(), p))
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn reconcile_surfaces(
     controller: &Arc<Mutex<DaemonController>>,
@@ -983,14 +999,7 @@ fn reconcile_surfaces(
         let rolled_up = surface.geometry.rolled_up;
         let tx_degrade = tx.clone();
 
-        let icon_paths: HashMap<String, PathBuf> = group
-            .items
-            .iter()
-            .filter_map(|item| {
-                resolve_icon_path(item.icon.as_deref(), &item.target, catalog, os, &current_home_dir())
-                    .map(|p| (item.id.clone(), p))
-            })
-            .collect();
+        let icon_paths = resolve_group_icons(&group, catalog, os, &current_home_dir());
         let backdrop_image: Option<Arc<Image>> = if theme.blur_mode == BlurMode::WallpaperCropBlur {
             wallpaper_rgba.as_ref().and_then(|wp| {
                 let (mon_w, mon_h) = controller.lock().unwrap().monitor_dimensions(&surface.monitor_id);
@@ -1077,6 +1086,11 @@ fn reconcile_surfaces(
             let opts = overlay_board_window_options(&default_theme, plan.desktop_pinning_degraded);
             let all_groups = groups.clone();
             let per_themes = per_group_themes.clone();
+            let home_dir = current_home_dir();
+            let per_icons: BTreeMap<String, HashMap<String, PathBuf>> = all_groups
+                .iter()
+                .map(|g| (g.id.clone(), resolve_group_icons(g, catalog, os, &home_dir)))
+                .collect();
             let theme_clone = default_theme.clone();
             let known = (**known_app_ids).clone();
             let launch_groups = groups.clone();
@@ -1120,6 +1134,7 @@ fn reconcile_surfaces(
                         &all_groups,
                         theme_clone,
                         &per_themes,
+                        &per_icons,
                         known,
                         Some(on_launch),
                         Some(on_changed),

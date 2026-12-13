@@ -216,6 +216,7 @@ fn overlay_board_renders_only_requested_hidden_group_and_esc_clears_filter_befor
             &all_groups,
             theme,
             &BTreeMap::new(),
+            &BTreeMap::new(),
             HashSet::new(),
             None,
             None,
