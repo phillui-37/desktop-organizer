@@ -29,9 +29,9 @@
 
 ## Tasks
 
-- [ ] **Task P2-1:** Oklab conversion, WCAG AA contrast clamping, quantized wallpaper palette extraction, and dynamic theme expression resolver (`wallpaper.*`, `system.accent`, `mix(...)`) in `crates/theme`.
-- [ ] **Task P2-2:** Portable `wallpaper_crop_blur` downsampled crop + blur + tint backdrop generator in `crates/theme`.
-- [ ] **Task P2-3:** OS/DE wallpaper & system appearance adapters (macOS `NSWorkspace`/`NSAppearance`/`NSColor`, Linux GNOME/KDE/XFCE/wlroots/XDG Portal parsers) + X11 `configure_window(x, y)` positioning in `crates/platform`.
-- [ ] **Task P2-4:** Opt-in runtime-projected `~/Desktop` Inbox (`desktop-state.toml`) and `StateEvent::ToggleRollUp` in `crates/core`.
-- [ ] **Task P2-5:** Wire adaptive palette resolution, Roll-up titlebar UX in `FenceView`, and interactive Theme/ColorMode/Opacity/Blur/Desktop-Inbox controls in `ManagerView` + `DaemonController` in `crates/ui`.
-- [ ] **Task P2-6:** Independent review + full verification across Windows, Linux XPS (Wayland + X11 screenshots), and Mac arm64.
+- [x] **Task P2-1:** Oklab conversion, WCAG AA contrast clamping, quantized wallpaper palette extraction, and dynamic theme expression resolver (`wallpaper.*`, `system.accent`, `mix(...)`) in `crates/theme`.
+- [x] **Task P2-2:** Portable `wallpaper_crop_blur` downsampled crop + blur + tint backdrop generator in `crates/theme`.
+- [x] **Task P2-3:** OS/DE wallpaper & system appearance adapters (macOS `NSWorkspace`/`NSAppearance`/`NSColor`, Linux GNOME/KDE/XFCE/wlroots/XDG Portal parsers) + X11 `configure_window(x, y)` positioning in `crates/platform`.
+- [x] **Task P2-4:** Opt-in runtime-projected `~/Desktop` Inbox (`desktop-state.toml`) and `StateEvent::ToggleRollUp` in `crates/core`.
+- [x] **Task P2-5:** Wire adaptive palette resolution, Roll-up titlebar UX in `FenceView`, and interactive Theme/ColorMode/Opacity/Blur/Desktop-Inbox controls in `ManagerView` + `DaemonController` in `crates/ui`.
+- [x] **Task P2-6:** Independent review + full verification across Windows, Linux XPS (Wayland + X11 screenshots), and Mac arm64.
