@@ -93,19 +93,28 @@ pub fn clamp_contrast_oklab(fg: RgbaColor, bg: RgbaColor, min_ratio: f32) -> Rgb
         return fg;
     }
 
-    let bg_lum = relative_luminance(bg);
     let base_lab = srgb_to_oklab(fg);
-    let go_lighter = bg_lum < 0.35;
+    let white = RgbaColor {
+        r: 255,
+        g: 255,
+        b: 255,
+        a: fg.a,
+    };
+    let black = RgbaColor {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: fg.a,
+    };
+    // Compare achievable contrast against pure white vs pure black (exact WCAG crossover L ≈ 0.1791)
+    // so mid-luminance backgrounds (e.g. #808080) always achieve >= 4.5:1.
+    let go_lighter = contrast_ratio(white, bg) >= contrast_ratio(black, bg);
 
     // Binary search lightness toward white (1.0) or black (0.0) while gently attenuating
     // chroma near extremes so sRGB gamut clipping stays smooth.
     let mut lo_t = 0.0f32;
     let mut hi_t = 1.0f32;
-    let mut best = if go_lighter {
-        RgbaColor { r: 255, g: 255, b: 255, a: fg.a }
-    } else {
-        RgbaColor { r: 0, g: 0, b: 0, a: fg.a }
-    };
+    let mut best = if go_lighter { white } else { black };
 
     for _ in 0..18 {
         let mid = 0.5 * (lo_t + hi_t);

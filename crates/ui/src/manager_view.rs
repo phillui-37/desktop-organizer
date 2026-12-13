@@ -81,6 +81,37 @@ impl ManagerView {
         &self.config
     }
 
+    /// Synchronize an open `ManagerView` with the daemon's latest authoritative state
+    /// so subsequent edits in Manager never overwrite external TOML or Fence edits.
+    pub fn sync_state(
+        &mut self,
+        groups: Vec<FenceGroup>,
+        config: AppConfig,
+        available_themes: Vec<String>,
+        wallpaper_palette: Option<WallpaperPalette>,
+        gnome_banner: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let themes = if available_themes.is_empty() {
+            vec!["dark".into(), "light".into(), "frosted".into()]
+        } else {
+            available_themes
+        };
+        if self.groups != groups
+            || self.config != config
+            || self.available_themes != themes
+            || self.wallpaper_palette != wallpaper_palette
+            || self.gnome_banner != gnome_banner
+        {
+            self.groups = groups;
+            self.config = config;
+            self.available_themes = themes;
+            self.wallpaper_palette = wallpaper_palette;
+            self.gnome_banner = gnome_banner;
+            cx.notify();
+        }
+    }
+
     pub fn select_theme(&mut self, theme_name: &str, cx: &mut Context<Self>) {
         if self.config.theme != theme_name {
             self.config.theme = theme_name.to_string();

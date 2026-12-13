@@ -131,4 +131,25 @@ fn dynamic_theme_expressions_resolve_wallpaper_tokens_system_accent_and_mix() {
     let sys_resolved =
         resolve_theme_adaptive(&builtin, &themes, &cfg, None, None, Some(&sys)).unwrap();
     assert_eq!(sys_resolved.accent, sys.accent.unwrap());
+
+    // Mid-luminance backgrounds (#808080, #3b82f6) must still meet WCAG AA >= 4.5:1.
+    for bg in [
+        RgbaColor { r: 128, g: 128, b: 128, a: 255 },
+        RgbaColor { r: 59, g: 130, b: 246, a: 255 },
+    ] {
+        let clamped = clamp_contrast_oklab(RgbaColor { r: 140, g: 140, b: 140, a: 255 }, bg, 4.5);
+        assert!(
+            contrast_ratio(clamped, bg) >= 4.5,
+            "mid-luminance bg {bg:?} contrast was {}",
+            contrast_ratio(clamped, bg)
+        );
+    }
+
+    // Nested mix(...) expressions succeed and NaN weights are rejected.
+    let mut nested = builtin_dark_theme();
+    nested.name = "nested".into();
+    nested.surface_bg = "mix(mix(#ff0000, #0000ff, 0.5), #ffffff, 0.5)".into();
+    assert!(resolve_theme_adaptive(&nested, &themes, &cfg, None, None, None).is_ok());
+    nested.surface_bg = "mix(#ff0000, #0000ff, NaN)".into();
+    assert!(resolve_theme_adaptive(&nested, &themes, &cfg, None, None, None).is_err());
 }

@@ -113,7 +113,8 @@ pub fn project_desktop_inbox(desktop_dir: &Path, state: &DesktopInboxState) -> F
             suffix += 1;
         }
         item.id = unique_id;
-        if let Some(raw_tags) = state.tags.get(&file_name) {
+        let state_key = inbox_entry_key(&item).unwrap_or_else(|| file_name.clone());
+        if let Some(raw_tags) = state.tags.get(&state_key).or_else(|| state.tags.get(&file_name)) {
             item.tags = normalize_tags(raw_tags);
         }
         items.push(item);

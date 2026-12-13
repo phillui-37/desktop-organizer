@@ -7,6 +7,7 @@ use desktop_organizer_core::filter::{FilterMatch, FilterQuery, filter_items};
 use desktop_organizer_core::groups::{
     FenceGroup, GroupVisibility, TargetHealth, evaluate_target_health,
 };
+use desktop_organizer_core::inbox::DESKTOP_INBOX_GROUP_ID;
 use desktop_organizer_core::tags::{add_tag, collect_group_tags, remove_tag};
 use desktop_organizer_theme::resolve::ResolvedTheme;
 use gpui::{
@@ -204,6 +205,10 @@ impl FenceView {
     /// Add dropped filesystem paths as virtual entries, disambiguating slug collisions
     /// while avoiding exact duplicate targets.
     pub fn handle_dropped_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) -> usize {
+        // Desktop Inbox is a read-only runtime projection of ~/Desktop; never add phantom entries.
+        if self.group.id == DESKTOP_INBOX_GROUP_ID {
+            return 0;
+        }
         let mut added = 0;
         for path in paths {
             let mut item = item_from_dropped_path(path);

@@ -117,14 +117,19 @@ impl DesktopWindowBackend for LinuxX11Backend {
                     &[below, sticky, skip_taskbar, skip_pager],
                 )
                 .map_err(|e| PlatformError::Backend(e.to_string()))?;
-                let _ = conn.map_window(x_win);
-                if let Some(bounds) = visual.bounds {
-                    let aux = ConfigureWindowAux::new()
+                let aux_bounds = visual.bounds.map(|bounds| {
+                    ConfigureWindowAux::new()
                         .x(bounds.x)
                         .y(bounds.y)
-                        .width(bounds.width)
-                        .height(bounds.height);
-                    let _ = conn.configure_window(x_win, &aux);
+                        .width(bounds.width.max(1))
+                        .height(bounds.height.max(1))
+                });
+                if let Some(ref aux) = aux_bounds {
+                    let _ = conn.configure_window(x_win, aux);
+                }
+                let _ = conn.map_window(x_win);
+                if let Some(ref aux) = aux_bounds {
+                    let _ = conn.configure_window(x_win, aux);
                 }
                 send_wm_state_add(&conn, root, x_win, wm_state, below, sticky)?;
                 send_wm_state_add(&conn, root, x_win, wm_state, skip_taskbar, skip_pager)?;

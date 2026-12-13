@@ -35,4 +35,10 @@ fn crop_and_blur_produces_tinted_backdrop_and_clamps_out_of_bounds_rects() {
 
     let oob = crop_and_blur_wallpaper(&wallpaper, 1920, 1080, (5000, 3000, 400, 300), 4.0, tint);
     assert!(oob.width() >= 1 && oob.height() >= 1);
+
+    // Zero-dimension image and NaN blur sigma must never panic.
+    let empty = RgbaImage::new(0, 0);
+    let safe_empty = crop_and_blur_wallpaper(&empty, 1920, 1080, (0, 0, 200, 200), f32::NAN, tint);
+    assert_eq!(safe_empty.dimensions(), (1, 1));
+    assert_eq!(safe_empty.get_pixel(0, 0), &Rgba([20, 24, 32, 255]));
 }

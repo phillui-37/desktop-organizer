@@ -71,4 +71,32 @@ fn desktop_state_toml_roundtrips_and_syncs_item_tags() {
         reloaded.tags.get("report.pdf"),
         Some(&vec!["finance".to_string()])
     );
+
+    // Regression: .app bundle tag persistence uses consistent keys across sync and projection.
+    let app_bundle = desktop.join("Demo.app");
+    fs::create_dir_all(app_bundle.join("Contents")).unwrap();
+    fs::write(
+        app_bundle.join("Contents/Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.example.demo</string>
+  <key>CFBundleName</key><string>Demo</string>
+</dict></plist>"#,
+    )
+    .unwrap();
+    let mut app_group = project_desktop_inbox(&desktop, &state);
+    let demo = app_group
+        .items
+        .iter_mut()
+        .find(|i| i.name == "Demo")
+        .expect("Demo.app projected");
+    demo.tags.push("#Tool".into());
+    state.sync_tags_from_group(&app_group);
+    let reprojected = project_desktop_inbox(&desktop, &state);
+    let demo_again = reprojected
+        .items
+        .iter()
+        .find(|i| i.name == "Demo")
+        .expect("Demo.app re-projected");
+    assert_eq!(demo_again.tags, vec!["tool"]);
 }

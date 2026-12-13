@@ -14,6 +14,20 @@ pub struct ConfigWatcher {
 
 impl ConfigWatcher {
     pub fn start(paths: Vec<PathBuf>, debounce: Duration) -> notify::Result<Self> {
+        Self::start_filtered(paths, debounce, RecursiveMode::Recursive, true)
+    }
+
+    /// Watch a directory (e.g. `~/Desktop`) non-recursively for any file create/modify/remove.
+    pub fn start_directory(dir: PathBuf, debounce: Duration) -> notify::Result<Self> {
+        Self::start_filtered(vec![dir], debounce, RecursiveMode::NonRecursive, false)
+    }
+
+    fn start_filtered(
+        paths: Vec<PathBuf>,
+        debounce: Duration,
+        mode: RecursiveMode,
+        toml_only: bool,
+    ) -> notify::Result<Self> {
         let (raw_tx, raw_rx) = mpsc::channel::<()>();
         let (out_tx, out_rx) = mpsc::channel::<bool>();
 
@@ -22,11 +36,12 @@ impl ConfigWatcher {
                 let is_relevant = matches!(
                     event.kind,
                     EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
-                ) && event.paths.iter().any(|p| {
-                    p.extension()
-                        .and_then(|e| e.to_str())
-                        .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
-                });
+                ) && (!toml_only
+                    || event.paths.iter().any(|p| {
+                        p.extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
+                    }));
                 if is_relevant {
                     let _ = raw_tx.send(());
                 }
@@ -34,9 +49,11 @@ impl ConfigWatcher {
         })?;
 
         for path in paths {
-            let _ = std::fs::create_dir_all(&path);
+            if toml_only {
+                let _ = std::fs::create_dir_all(&path);
+            }
             if path.exists() {
-                watcher.watch(&path, RecursiveMode::Recursive)?;
+                watcher.watch(&path, mode)?;
             }
         }
 
@@ -75,6 +92,11 @@ impl ConfigWatcher {
             _watcher: watcher,
             rx: out_rx,
         })
+    }
+
+    /// Block until the next debounced filesystem change event, returning `None` only when closed.
+    pub fn recv(&self) -> Option<bool> {
+        self.rx.recv().ok()
     }
 
     pub fn recv_timeout(&self, timeout: Duration) -> Option<bool> {

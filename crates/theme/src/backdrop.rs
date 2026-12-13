@@ -14,8 +14,14 @@ pub fn crop_and_blur_wallpaper(
     blur_sigma: f32,
     tint: RgbaColor,
 ) -> RgbaImage {
-    let img_w = wallpaper.width().max(1);
-    let img_h = wallpaper.height().max(1);
+    if wallpaper.width() == 0 || wallpaper.height() == 0 {
+        let mut fallback = RgbaImage::new(1, 1);
+        fallback.put_pixel(0, 0, Rgba([tint.r, tint.g, tint.b, 255]));
+        return fallback;
+    }
+
+    let img_w = wallpaper.width();
+    let img_h = wallpaper.height();
     let mon_w = monitor_w.max(1) as f32;
     let mon_h = monitor_h.max(1) as f32;
 
@@ -45,7 +51,11 @@ pub fn crop_and_blur_wallpaper(
     let small_h = ((crop_h as f32) * scale).round().max(1.0) as u32;
     let downsampled = image::imageops::resize(&cropped, small_w, small_h, FilterType::Triangle);
 
-    let sigma = blur_sigma.clamp(0.5, 24.0);
+    let sigma = if blur_sigma.is_finite() {
+        blur_sigma.clamp(0.5, 24.0)
+    } else {
+        4.0
+    };
     let mut blurred = blur(&downsampled, sigma);
 
     let alpha = tint.a as f32 / 255.0;

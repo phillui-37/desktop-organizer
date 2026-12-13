@@ -21,7 +21,9 @@ use desktop_organizer_core::state::{
     ConnectedMonitor, DesktopStateMachine, LayerShellCapability, NormalFenceSurface,
     OverlayBoardPlan, StateEvent, SurfacePlan,
 };
-use desktop_organizer_platform::appearance::{detect_current_wallpaper, detect_system_appearance};
+use desktop_organizer_platform::appearance::{
+    detect_current_wallpaper_for_appearance, detect_system_appearance,
+};
 use desktop_organizer_platform::watcher::ConfigWatcher;
 use desktop_organizer_platform::{
     DesktopWindowBackend, SurfaceBounds, SurfaceVisualOptions, WindowRole, default_window_backend,
@@ -33,7 +35,7 @@ use desktop_organizer_theme::resolve::{ResolvedTheme, resolve_theme_adaptive};
 use desktop_organizer_theme::schema::{ThemePack, builtin_dark_theme, load_theme_packs};
 use gpui::{
     ActivationPolicy, AnyWindowHandle, App, Bounds, QuitMode, Size, WindowBackgroundAppearance,
-    WindowBounds, WindowKind, WindowOptions, point, prelude::*, px,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, point, prelude::*, px,
 };
 use raw_window_handle::HasWindowHandle;
 
@@ -76,6 +78,7 @@ pub struct DaemonController {
     wallpaper_palette: Option<WallpaperPalette>,
     system_hints: SystemColorHints,
     manager_open: bool,
+    manager_activate_pending: bool,
     quit_requested: bool,
 }
 
@@ -150,6 +153,7 @@ impl DaemonController {
             wallpaper_palette: None,
             system_hints: SystemColorHints::default(),
             manager_open,
+            manager_activate_pending: manager_open,
             quit_requested: false,
         }
     }
@@ -214,6 +218,32 @@ impl DaemonController {
 
     pub fn set_manager_open(&mut self, open: bool) {
         self.manager_open = open;
+        if !open {
+            self.manager_activate_pending = false;
+        }
+    }
+
+    pub fn take_manager_activate_pending(&mut self) -> bool {
+        let was = self.manager_activate_pending;
+        self.manager_activate_pending = false;
+        was
+    }
+
+    pub fn refresh_desktop_inbox(&mut self) -> SurfacePlan {
+        if !self.state.config().desktop_inbox_enabled {
+            return self.state.plan();
+        }
+        let effective = compose_effective_groups(
+            &self.user_groups,
+            self.state.config(),
+            &self.desktop_dir,
+            &self.desktop_state,
+        );
+        self.state.apply(StateEvent::ConfigReloaded {
+            config: self.state.config().clone(),
+            groups: effective,
+            monitors: self.state.monitors().clone(),
+        })
     }
 
     pub fn quit_requested(&self) -> bool {
@@ -405,6 +435,7 @@ impl DaemonController {
             },
             IpcCommand::OpenManager => {
                 self.manager_open = true;
+                self.manager_activate_pending = true;
                 // Dismiss any topmost Peek/Hidden overlay so Manager is immediately visible.
                 self.state.apply(StateEvent::DismissOverlay)
             }
@@ -625,6 +656,7 @@ enum RuntimeMessage {
     GroupUpdated(FenceGroup),
     AllGroupsReplaced(Vec<FenceGroup>),
     ConfigUpdated(AppConfig),
+    DesktopDirChanged,
     AppearanceUpdated {
         palette: Option<WallpaperPalette>,
         hints: SystemColorHints,
@@ -639,15 +671,22 @@ struct NormalSurfaceSignature {
     effective_height: u32,
     rolled_up: bool,
     theme: ResolvedTheme,
-    title: String,
-    items_len: usize,
+    group: FenceGroup,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct OverlaySignature {
+    plan: OverlayBoardPlan,
+    default_theme: ResolvedTheme,
+    per_group_themes: BTreeMap<String, ResolvedTheme>,
+    groups: Vec<FenceGroup>,
 }
 
 #[derive(Default)]
 struct SurfaceHandles {
     normal: HashMap<String, (NormalSurfaceSignature, AnyWindowHandle)>,
-    overlay: Option<(OverlayBoardPlan, ResolvedTheme, AnyWindowHandle)>,
-    manager: Option<AnyWindowHandle>,
+    overlay: Option<(OverlaySignature, AnyWindowHandle)>,
+    manager: Option<WindowHandle<ManagerView>>,
 }
 
 fn close_window_handle(
@@ -665,15 +704,6 @@ fn close_window_handle(
     }) {
         eprintln!("desktop-organizer: close_window_handle failed: {err:#}");
     }
-}
-
-fn probe_live_appearance() -> (Option<PathBuf>, Option<WallpaperPalette>, SystemColorHints) {
-    let hints = detect_system_appearance();
-    let wp_path = detect_current_wallpaper(None);
-    let palette = wp_path
-        .as_deref()
-        .and_then(|p| extract_palette_from_image_path(p, hints.is_dark).ok());
-    (wp_path, palette, hints)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -697,9 +727,10 @@ fn reconcile_surfaces(
         default_theme,
         per_group_themes,
         manager_open,
+        manager_activate,
         banner,
     ) = {
-        let ctrl = controller.lock().unwrap();
+        let mut ctrl = controller.lock().unwrap();
         (
             ctrl.current_plan(),
             ctrl.groups().groups.clone(),
@@ -710,6 +741,7 @@ fn reconcile_surfaces(
             ctrl.resolved_default_theme(),
             ctrl.resolved_themes_by_group(),
             ctrl.manager_open(),
+            ctrl.take_manager_activate_pending(),
             ctrl.gnome_pinning_banner().map(ToString::to_string),
         )
     };
@@ -753,8 +785,7 @@ fn reconcile_surfaces(
             effective_height,
             rolled_up: surface.geometry.rolled_up,
             theme: theme.clone(),
-            title: group.title.clone(),
-            items_len: group.items.len(),
+            group: group.clone(),
         };
 
         let existing_matches = handles
@@ -842,19 +873,26 @@ fn reconcile_surfaces(
     }
 
     // 2. Reconcile unified Peek / Hidden overlay board (unmapped immediately when None).
+    let desired_overlay_sig = plan.overlay_board.clone().map(|board_plan| OverlaySignature {
+        plan: board_plan,
+        default_theme: default_theme.clone(),
+        per_group_themes: per_group_themes.clone(),
+        groups: groups.clone(),
+    });
     let needs_overlay_replace = {
         let h = handles.lock().unwrap();
-        match (&plan.overlay_board, &h.overlay) {
+        match (&desired_overlay_sig, &h.overlay) {
             (None, None) => false,
-            (Some(want), Some((cur, cur_theme, _))) => want != cur || cur_theme != &default_theme,
+            (Some(want), Some((cur, _))) => want != cur,
             _ => true,
         }
     };
     if needs_overlay_replace {
-        if let Some((_, _, old_handle)) = handles.lock().unwrap().overlay.take() {
+        if let Some((_, old_handle)) = handles.lock().unwrap().overlay.take() {
             close_window_handle(old_handle, backend.as_ref().as_ref(), cx);
         }
-        if let Some(board_plan) = plan.overlay_board.clone() {
+        if let Some(overlay_sig) = desired_overlay_sig {
+            let board_plan = overlay_sig.plan.clone();
             let visual = SurfaceVisualOptions {
                 opacity: default_theme.opacity,
                 blur_mode: default_theme.blur_mode,
@@ -864,7 +902,6 @@ fn reconcile_surfaces(
             let all_groups = groups.clone();
             let per_themes = per_group_themes.clone();
             let theme_clone = default_theme.clone();
-            let theme_for_sig = default_theme.clone();
             let known = (**known_app_ids).clone();
             let launch_groups = groups.clone();
             let tx_launch = tx.clone();
@@ -891,13 +928,9 @@ fn reconcile_surfaces(
             });
             let backend_ref = Arc::clone(backend);
             let handles_for_open = Arc::clone(handles);
-            let plan_for_open = board_plan.clone();
             let open_task = cx.open_window(opts, move |window, cx| {
-                handles_for_open.lock().unwrap().overlay = Some((
-                    plan_for_open,
-                    theme_for_sig,
-                    gpui::Window::window_handle(window),
-                ));
+                handles_for_open.lock().unwrap().overlay =
+                    Some((overlay_sig, gpui::Window::window_handle(window)));
                 if let Ok(raw) = HasWindowHandle::window_handle(window) {
                     let _ = backend_ref.configure_surface(
                         raw.as_raw(),
@@ -923,14 +956,32 @@ fn reconcile_surfaces(
         }
     }
 
-    // 3. Reconcile Manager window (reopen cleanly if user closed it via OS chrome).
-    let manager_alive = handles
-        .lock()
-        .unwrap()
-        .manager
-        .is_some_and(|h| cx.update_window(h, |_, _, _| ()).is_ok());
-    if !manager_alive {
-        handles.lock().unwrap().manager = None;
+    // 3. Reconcile Manager window: sync live state into already-open ManagerView,
+    // clear `manager_open` if the user closed it via OS chrome, and raise on `OpenManager`.
+    let existing_manager = handles.lock().unwrap().manager;
+    if let Some(mgr_handle) = existing_manager {
+        let sync_res = mgr_handle.update(cx, |mgr, window, cx| {
+            mgr.sync_state(
+                user_groups.clone(),
+                config.clone(),
+                available_themes.clone(),
+                wallpaper_palette,
+                banner.clone(),
+                cx,
+            );
+            if manager_activate {
+                window.activate_window();
+            }
+        });
+        if sync_res.is_err() {
+            handles.lock().unwrap().manager = None;
+            if !manager_activate {
+                controller.lock().unwrap().set_manager_open(false);
+                return;
+            }
+        } else {
+            return;
+        }
     }
 
     if manager_open && handles.lock().unwrap().manager.is_none() {
@@ -945,8 +996,14 @@ fn reconcile_surfaces(
             let _ = tx_mgr_cfg.send(RuntimeMessage::ConfigUpdated(updated.clone()));
         });
         let handles_for_open = Arc::clone(handles);
+        let ctrl_for_close = Arc::clone(controller);
+        let handles_for_close = Arc::clone(handles);
         let open_task = cx.open_window(manager_window_options(), move |window, cx| {
-            handles_for_open.lock().unwrap().manager = Some(gpui::Window::window_handle(window));
+            window.on_window_should_close(cx, move |_window, _cx| {
+                ctrl_for_close.lock().unwrap().set_manager_open(false);
+                handles_for_close.lock().unwrap().manager = None;
+                true
+            });
             cx.new(|_| {
                 ManagerView::new(
                     mgr_groups,
@@ -960,7 +1017,12 @@ fn reconcile_surfaces(
                 )
             })
         });
-        open_task.detach();
+        cx.spawn(async move |_cx| {
+            if let Ok(win_handle) = open_task.await {
+                handles_for_open.lock().unwrap().manager = Some(win_handle);
+            }
+        })
+        .detach();
     }
 }
 
@@ -1010,12 +1072,10 @@ pub fn run_daemon(paths: ConfigPaths, ipc_listener: IpcListener) {
         paths.themes_dir.clone(),
     ];
 
-    let (initial_wp, initial_palette, initial_hints) = probe_live_appearance();
-
-    let mut ctrl = DaemonController::new(
+    let desktop_dir = default_desktop_dir(&home);
+    let ctrl = DaemonController::new(
         paths, config, groups, monitors, themes, connected, capability,
     );
-    ctrl.set_adaptive_context(initial_palette, initial_hints.clone());
 
     let controller = Arc::new(Mutex::new(ctrl));
     let handles = Arc::new(Mutex::new(SurfaceHandles::default()));
@@ -1054,10 +1114,11 @@ pub fn run_daemon(paths: ConfigPaths, ipc_listener: IpcListener) {
     });
 
     // Debounced TOML config watcher triggers ReloadConfig through the same reconciliation loop.
+    // Uses blocking `recv()` so idle periods > 60s never drop the watcher.
     if let Ok(watcher) = ConfigWatcher::start(watch_roots, Duration::from_millis(250)) {
         let tx_watch = tx.clone();
         thread::spawn(move || {
-            while watcher.recv_timeout(Duration::from_secs(60)).is_some() {
+            while watcher.recv().is_some() {
                 let (reply_tx, _reply_rx) = mpsc::channel();
                 if tx_watch
                     .send(RuntimeMessage::Ipc {
@@ -1072,33 +1133,19 @@ pub fn run_daemon(paths: ConfigPaths, ipc_listener: IpcListener) {
         });
     }
 
-    // Lightweight OS wallpaper & system appearance watcher (polls every 5s, only notifies on change).
-    let tx_appearance = tx.clone();
-    thread::spawn(move || {
-        let mut last_wp = initial_wp;
-        let mut last_hints = initial_hints;
-        loop {
-            thread::sleep(Duration::from_secs(5));
-            let next_hints = detect_system_appearance();
-            let next_wp = detect_current_wallpaper(None);
-            if next_wp != last_wp || next_hints != last_hints {
-                let palette = next_wp
-                    .as_deref()
-                    .and_then(|p| extract_palette_from_image_path(p, next_hints.is_dark).ok());
-                last_wp = next_wp;
-                last_hints = next_hints.clone();
-                if tx_appearance
-                    .send(RuntimeMessage::AppearanceUpdated {
-                        palette,
-                        hints: next_hints,
-                    })
-                    .is_err()
-                {
+    // Non-recursive watcher on ~/Desktop refreshes runtime-projected Desktop Inbox live.
+    if let Ok(desktop_watcher) =
+        ConfigWatcher::start_directory(desktop_dir, Duration::from_millis(400))
+    {
+        let tx_desktop = tx.clone();
+        thread::spawn(move || {
+            while desktop_watcher.recv().is_some() {
+                if tx_desktop.send(RuntimeMessage::DesktopDirChanged).is_err() {
                     break;
                 }
             }
-        }
-    });
+        });
+    }
 
     gpui_platform::application()
         .with_quit_mode(QuitMode::Explicit)
@@ -1115,6 +1162,55 @@ pub fn run_daemon(paths: ConfigPaths, ipc_listener: IpcListener) {
                 os,
                 cx,
             );
+
+            // Probe OS wallpaper & appearance on the GPUI main thread (required by macOS AppKit
+            // NSWorkspace/NSScreen) and offload image palette quantization to background executor.
+            let tx_appearance = tx.clone();
+            cx.spawn(async move |cx| {
+                let mut last_wp: Option<PathBuf> = None;
+                let mut last_hints: Option<SystemColorHints> = None;
+                let mut first_probe = true;
+                loop {
+                    if !first_probe {
+                        cx.background_executor()
+                            .timer(Duration::from_secs(5))
+                            .await;
+                    }
+                    first_probe = false;
+
+                    let (next_hints, next_wp) = cx.update(|_cx| {
+                        let hints = detect_system_appearance();
+                        let wp = detect_current_wallpaper_for_appearance(None, hints.is_dark);
+                        (hints, wp)
+                    });
+
+                    if last_hints.as_ref() != Some(&next_hints) || last_wp != next_wp {
+                        let wp_for_bg = next_wp.clone();
+                        let is_dark = next_hints.is_dark;
+                        let palette = cx
+                            .background_executor()
+                            .spawn(async move {
+                                wp_for_bg
+                                    .as_deref()
+                                    .and_then(|p| extract_palette_from_image_path(p, is_dark).ok())
+                            })
+                            .await;
+
+                        last_wp = next_wp;
+                        last_hints = Some(next_hints);
+                        if tx_appearance
+                            .send(RuntimeMessage::AppearanceUpdated {
+                                palette,
+                                hints: next_hints,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            })
+            .detach();
 
             let controller_loop = Arc::clone(&controller);
             let handles_loop = Arc::clone(&handles);
@@ -1172,6 +1268,9 @@ pub fn run_daemon(paths: ConfigPaths, ipc_listener: IpcListener) {
                                 }
                                 RuntimeMessage::ConfigUpdated(cfg) => {
                                     let _ = controller_loop.lock().unwrap().update_config(cfg);
+                                }
+                                RuntimeMessage::DesktopDirChanged => {
+                                    controller_loop.lock().unwrap().refresh_desktop_inbox();
                                 }
                                 RuntimeMessage::AppearanceUpdated { palette, hints } => {
                                     controller_loop

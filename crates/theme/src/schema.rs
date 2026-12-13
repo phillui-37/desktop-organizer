@@ -125,14 +125,36 @@ pub fn builtin_light_theme() -> ThemePack {
     }
 }
 
+pub fn builtin_frosted_theme() -> ThemePack {
+    ThemePack {
+        name: "frosted".into(),
+        surface_bg: "mix(wallpaper.surface, #ffffff, 0.08)".into(),
+        header_bg: "wallpaper.header".into(),
+        border_color: "#ffffff33".into(),
+        text_primary: "wallpaper.on_surface".into(),
+        text_muted: "wallpaper.on_surface_muted".into(),
+        accent: "wallpaper.accent".into(),
+        tag_chip_bg: "mix(wallpaper.header, wallpaper.accent, 0.20)".into(),
+        corner_radius: 14.0,
+        border_width: 1.0,
+        opacity: 0.72,
+        blur_mode: BlurMode::NativeBlur,
+        font_family: "sans-serif".into(),
+        icon_size: 40.0,
+        grid_gap: 10.0,
+    }
+}
+
 /// Load built-in themes plus any valid user `*.toml` theme packs from `themes_dir`.
 /// Broken user theme files are skipped without crashing startup.
 pub fn load_theme_packs(themes_dir: &Path) -> BTreeMap<String, ThemePack> {
     let mut map = BTreeMap::new();
     let dark = builtin_dark_theme();
     let light = builtin_light_theme();
+    let frosted = builtin_frosted_theme();
     map.insert(dark.name.clone(), dark);
     map.insert(light.name.clone(), light);
+    map.insert(frosted.name.clone(), frosted);
 
     let Ok(entries) = fs::read_dir(themes_dir) else {
         return map;

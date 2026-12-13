@@ -25,6 +25,25 @@ pub struct ResolvedTheme {
     pub grid_gap: f32,
 }
 
+fn split_top_level_commas(input: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (idx, ch) in input.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(input[start..idx].trim());
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(input[start..].trim());
+    parts
+}
+
 fn eval_color_expr(
     expr: &str,
     palette: Option<&WallpaperPalette>,
@@ -36,13 +55,16 @@ fn eval_color_expr(
     }
 
     if let Some(inner) = trimmed.strip_prefix("mix(").and_then(|s| s.strip_suffix(')')) {
-        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+        let parts = split_top_level_commas(inner);
         if parts.len() == 3 {
             let c1 = eval_color_expr(parts[0], palette, sys)?;
             let c2 = eval_color_expr(parts[1], palette, sys)?;
             let t: f32 = parts[2]
                 .parse()
                 .map_err(|_| ThemeError::InvalidColor(expr.to_string()))?;
+            if !t.is_finite() {
+                return Err(ThemeError::InvalidColor(expr.to_string()));
+            }
             return Ok(mix_srgb(c1, c2, t));
         }
         return Err(ThemeError::InvalidColor(expr.to_string()));
@@ -92,7 +114,7 @@ pub fn resolve_theme_adaptive(
         .and_then(|name| themes.get(name))
         .unwrap_or(active);
 
-    let is_builtin = pack.name == "dark" || pack.name == "light";
+    let is_builtin = matches!(pack.name.as_str(), "dark" | "light" | "frosted");
     let opacity = override_cfg
         .and_then(|o| o.opacity)
         .unwrap_or(if is_builtin {
@@ -132,8 +154,8 @@ pub fn resolve_theme_adaptive(
                     border_color = pal.border.with_alpha_f32(0.45);
                     text_primary = clamp_contrast_oklab(pal.on_surface, surface_opaque, 4.5);
                     text_muted = clamp_contrast_oklab(pal.on_surface_muted, surface_opaque, 3.0);
-                    accent = pal.accent;
-                    tag_chip_bg = mix_srgb(pal.header, pal.accent, 0.18);
+                    accent = clamp_contrast_oklab(pal.accent, surface_opaque, 3.0);
+                    tag_chip_bg = mix_srgb(pal.header, accent, 0.18);
                 }
             }
             ColorMode::SystemAccent => {
