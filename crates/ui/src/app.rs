@@ -294,6 +294,16 @@ impl DaemonController {
         self.state.apply(event)
     }
 
+    pub fn move_group_to_page(&mut self, group_id: &str, page: u32) -> Result<SurfacePlan, String> {
+        let plan = self.state.apply(StateEvent::MoveGroupToPage {
+            group_id: group_id.to_string(),
+            page,
+        });
+        save_toml_atomic(&self.paths.monitors_file, self.state.monitors())
+            .map_err(|e| e.to_string())?;
+        Ok(plan)
+    }
+
     pub fn toggle_rollup(&mut self, group_id: &str) -> Result<SurfacePlan, String> {
         let plan = self.state.apply(StateEvent::ToggleRollUp {
             group_id: group_id.to_string(),
@@ -483,6 +493,15 @@ impl DaemonController {
             IpcCommand::ToggleHiddenAll => self.state.apply(StateEvent::ToggleHiddenAll),
             IpcCommand::ToggleGroup { id } => self.state.apply(StateEvent::ToggleGroup(id)),
             IpcCommand::ToggleDesktop => self.state.apply(StateEvent::ToggleDesktop),
+            IpcCommand::NextPage => self.state.apply(StateEvent::NextPage),
+            IpcCommand::PrevPage => self.state.apply(StateEvent::PrevPage),
+            IpcCommand::SwitchPage { page } => self.state.apply(StateEvent::SwitchPage(page)),
+            IpcCommand::MoveToPage { id, page } => match self.move_group_to_page(&id, page) {
+                Ok(plan) => plan,
+                Err(message) => {
+                    return (IpcResponse::Error { message }, self.state.plan());
+                }
+            },
             IpcCommand::ToggleRollUp { id } => match self.toggle_rollup(&id) {
                 Ok(plan) => plan,
                 Err(message) => {
@@ -1158,6 +1177,8 @@ fn reconcile_surfaces(
                 available_themes.clone(),
                 wallpaper_palette,
                 banner.clone(),
+                plan.active_page,
+                plan.page_count,
                 cx,
             );
             if manager_activate {
@@ -1186,6 +1207,16 @@ fn reconcile_surfaces(
         let on_config_updated = Arc::new(move |updated: &AppConfig| {
             let _ = tx_mgr_cfg.send(RuntimeMessage::ConfigUpdated(updated.clone()));
         });
+        let tx_mgr_page = tx.clone();
+        let on_page_cmd = Arc::new(move |cmd: IpcCommand| {
+            let (reply_tx, _reply_rx) = mpsc::channel();
+            let _ = tx_mgr_page.send(RuntimeMessage::Ipc {
+                cmd,
+                reply: reply_tx,
+            });
+        });
+        let active_page = plan.active_page;
+        let page_count = plan.page_count;
         let handles_for_open = Arc::clone(handles);
         let ctrl_for_close = Arc::clone(controller);
         let handles_for_close = Arc::clone(handles);
@@ -1206,6 +1237,7 @@ fn reconcile_surfaces(
                     Some(on_groups_updated),
                     Some(on_config_updated),
                 )
+                .with_page_controls(active_page, page_count, Some(on_page_cmd))
             })
         });
         cx.spawn(async move |_cx| {

@@ -16,6 +16,10 @@ pub enum IpcCommand {
     ToggleHiddenAll,
     ToggleGroup { id: String },
     ToggleDesktop,
+    NextPage,
+    PrevPage,
+    SwitchPage { page: u32 },
+    MoveToPage { id: String, page: u32 },
     ToggleRollUp { id: String },
     MoveResize {
         id: String,

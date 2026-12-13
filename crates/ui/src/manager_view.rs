@@ -9,6 +9,7 @@ use gpui::{Context, MouseButton, Window, div, prelude::*, px, rgba};
 
 pub type GroupsUpdatedCallback = Arc<dyn Fn(&[FenceGroup]) + Send + Sync>;
 pub type ConfigUpdatedCallback = Arc<dyn Fn(&AppConfig) + Send + Sync>;
+pub type PageCommandCallback = Arc<dyn Fn(desktop_organizer_core::ipc::IpcCommand) + Send + Sync>;
 
 fn color_mode_label(mode: ColorMode) -> &'static str {
     match mode {
@@ -40,8 +41,11 @@ pub struct ManagerView {
     available_themes: Vec<String>,
     wallpaper_palette: Option<WallpaperPalette>,
     gnome_banner: Option<String>,
+    active_page: u32,
+    page_count: u32,
     on_groups_updated: Option<GroupsUpdatedCallback>,
     on_config_updated: Option<ConfigUpdatedCallback>,
+    on_page_command: Option<PageCommandCallback>,
 }
 
 impl ManagerView {
@@ -61,6 +65,7 @@ impl ManagerView {
         } else {
             available_themes
         };
+        let page_count = config.page_count.max(1);
         Self {
             groups,
             catalog,
@@ -68,9 +73,24 @@ impl ManagerView {
             available_themes: themes,
             wallpaper_palette,
             gnome_banner,
+            active_page: 0,
+            page_count,
             on_groups_updated,
             on_config_updated,
+            on_page_command: None,
         }
+    }
+
+    pub fn with_page_controls(
+        mut self,
+        active_page: u32,
+        page_count: u32,
+        cb: Option<PageCommandCallback>,
+    ) -> Self {
+        self.active_page = active_page;
+        self.page_count = page_count.max(1);
+        self.on_page_command = cb;
+        self
     }
 
     pub fn gnome_banner(&self) -> Option<&str> {
@@ -90,6 +110,8 @@ impl ManagerView {
         available_themes: Vec<String>,
         wallpaper_palette: Option<WallpaperPalette>,
         gnome_banner: Option<String>,
+        active_page: u32,
+        page_count: u32,
         cx: &mut Context<Self>,
     ) {
         let themes = if available_themes.is_empty() {
@@ -102,12 +124,16 @@ impl ManagerView {
             || self.available_themes != themes
             || self.wallpaper_palette != wallpaper_palette
             || self.gnome_banner != gnome_banner
+            || self.active_page != active_page
+            || self.page_count != page_count.max(1)
         {
             self.groups = groups;
             self.config = config;
             self.available_themes = themes;
             self.wallpaper_palette = wallpaper_palette;
             self.gnome_banner = gnome_banner;
+            self.active_page = active_page;
+            self.page_count = page_count.max(1);
             cx.notify();
         }
     }
@@ -153,6 +179,23 @@ impl ManagerView {
         self.config.desktop_inbox_enabled = !self.config.desktop_inbox_enabled;
         self.persist_config();
         cx.notify();
+    }
+
+    pub fn toggle_double_click_hide(&mut self, cx: &mut Context<Self>) {
+        self.config.double_click_desktop_hide = !self.config.double_click_desktop_hide;
+        self.persist_config();
+        cx.notify();
+    }
+
+    pub fn add_desktop_page(&mut self, cx: &mut Context<Self>) {
+        let next = (self.config.page_count.max(self.page_count) + 1)
+            .min(desktop_organizer_core::state::MAX_DESKTOP_PAGES);
+        if next != self.config.page_count {
+            self.config.page_count = next;
+            self.page_count = next;
+            self.persist_config();
+            cx.notify();
+        }
     }
 
     pub fn create_group(&mut self, visibility: GroupVisibility, cx: &mut Context<Self>) {
@@ -381,6 +424,83 @@ impl Render for ManagerView {
                             "OFF"
                         }
                     )),
+            )
+            .child(
+                div()
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .bg(if self.config.double_click_desktop_hide {
+                        rgba(0x0f766eff)
+                    } else {
+                        rgba(0x2d3748ff)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.toggle_double_click_hide(cx);
+                        }),
+                    )
+                    .child(format!(
+                        "Double-Click Hide: {}",
+                        if self.config.double_click_desktop_hide {
+                            "ON"
+                        } else {
+                            "OFF"
+                        }
+                    )),
+            );
+
+        let page_controls = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(rgba(0x2d3748ff))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| {
+                            if let Some(ref cb) = this.on_page_command {
+                                cb(desktop_organizer_core::ipc::IpcCommand::PrevPage);
+                            }
+                        }),
+                    )
+                    .child("◀ Prev Page"),
+            )
+            .child(format!("Page {} / {}", self.active_page + 1, self.page_count))
+            .child(
+                div()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(rgba(0x2d3748ff))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| {
+                            if let Some(ref cb) = this.on_page_command {
+                                cb(desktop_organizer_core::ipc::IpcCommand::NextPage);
+                            }
+                        }),
+                    )
+                    .child("Next Page ▶"),
+            )
+            .child(
+                div()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(rgba(0x2563ebff))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.add_desktop_page(cx);
+                        }),
+                    )
+                    .child("+ Page"),
             );
 
         let mut studio_card = div()
@@ -392,7 +512,8 @@ impl Render for ManagerView {
             .bg(rgba(0x1b2230ff))
             .child("Theme & Appearance Studio")
             .child(theme_pills)
-            .child(appearance_controls);
+            .child(appearance_controls)
+            .child(page_controls);
 
         if let Some(ref palette) = self.wallpaper_palette {
             let swatches = [

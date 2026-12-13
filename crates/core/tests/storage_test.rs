@@ -26,10 +26,14 @@ fn roundtrip_config_groups_and_monitors_toml() {
             toggle_hidden_all: Some("Ctrl+Alt+H".into()),
             toggle_desktop: Some("Ctrl+Alt+D".into()),
             quick_add: Some("Ctrl+Alt+N".into()),
+            prev_page: Some("Ctrl+Alt+Left".into()),
+            next_page: Some("Ctrl+Alt+Right".into()),
         },
         peek_dismiss_on_launch: true,
         hidden_dismiss_on_launch: true,
         desktop_inbox_enabled: false,
+        page_count: 3,
+        double_click_desktop_hide: true,
         device_profile: Some("work-mbp".into()),
     };
     let cfg_path = dir.path().join("config.toml");
@@ -118,6 +122,7 @@ fn roundtrip_config_groups_and_monitors_toml() {
             height: 420,
             rolled_up: false,
             z_order: 1,
+            page: 2,
         },
     );
     let mut monitors = BTreeMap::new();
@@ -213,15 +218,21 @@ fn missing_portable_and_folder_paths_load_as_target_health_missing() {
 }
 
 #[test]
-fn monitors_schema_has_no_page_field() {
-    let geom = GroupGeometry {
+fn monitors_schema_defaults_page_to_zero_and_roundtrips_multi_page() {
+    let legacy_toml = "x = 10\ny = 20\nwidth = 300\nheight = 200\n";
+    let decoded: GroupGeometry = toml::from_str(legacy_toml).unwrap();
+    assert_eq!(decoded.page, 0);
+
+    let paged = GroupGeometry {
         x: 10,
         y: 20,
         width: 300,
         height: 200,
         rolled_up: false,
         z_order: 0,
+        page: 2,
     };
-    let serialized = toml::to_string(&geom).unwrap();
-    assert!(!serialized.contains("page"));
+    let serialized = toml::to_string(&paged).unwrap();
+    let roundtrip: GroupGeometry = toml::from_str(&serialized).unwrap();
+    assert_eq!(roundtrip.page, 2);
 }

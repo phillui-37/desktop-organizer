@@ -27,6 +27,7 @@ fn geom(x: i32, y: i32) -> GroupGeometry {
         height: 240,
         rolled_up: false,
         z_order: 0,
+        page: 0,
     }
 }
 
@@ -374,4 +375,58 @@ fn toggle_rollup_collapses_effective_height_and_preserves_original_height() {
         desktop_organizer_core::state::MIN_FENCE_HEIGHT
     );
     assert_eq!(moved.normal_surfaces[1].geometry.x, before_b_x);
+}
+
+#[test]
+fn multi_page_pagination_filters_normal_surfaces_while_peek_keeps_all_pages_reachable() {
+    let groups = GroupsFile {
+        groups: vec![
+            group("dev", GroupVisibility::Normal, None),
+            group("media", GroupVisibility::Normal, None),
+            group("vault", GroupVisibility::Hidden, None),
+        ],
+    };
+    let mut cfg = AppConfig::default();
+    cfg.page_count = 2;
+    let mut sm = DesktopStateMachine::new(
+        cfg,
+        groups,
+        MonitorsFile::default(),
+        vec![monitor("DP-1", true, true)],
+        LayerShellCapability::Supported,
+    );
+
+    // Move `media` to page 1; page 0 now renders only `dev`.
+    let p0 = sm.apply(StateEvent::MoveGroupToPage {
+        group_id: "media".into(),
+        page: 1,
+    });
+    assert_eq!(p0.active_page, 0);
+    assert_eq!(p0.page_count, 2);
+    assert_eq!(
+        p0.normal_surfaces.iter().map(|s| s.group_id.as_str()).collect::<Vec<_>>(),
+        vec!["dev"]
+    );
+
+    // NextPage switches to page 1 -> renders only `media`.
+    let p1 = sm.apply(StateEvent::NextPage);
+    assert_eq!(p1.active_page, 1);
+    assert_eq!(
+        p1.normal_surfaces.iter().map(|s| s.group_id.as_str()).collect::<Vec<_>>(),
+        vec!["media"]
+    );
+
+    // Peek still displays ALL Normal groups across pages (never Hidden).
+    let peek = sm.apply(StateEvent::TogglePeek);
+    assert_eq!(
+        peek.overlay_board.unwrap().kind,
+        OverlayKind::Peek {
+            group_ids: vec!["dev".into(), "media".into()],
+            focused_group_id: None,
+        }
+    );
+
+    // PrevPage wraps back to page 0.
+    let back = sm.apply(StateEvent::PrevPage);
+    assert_eq!(back.active_page, 0);
 }

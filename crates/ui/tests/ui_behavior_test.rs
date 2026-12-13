@@ -353,6 +353,7 @@ fn fence_view_rollup_toggles_and_persists_monitors_preserving_height(cx: &mut Te
             height: 320,
             rolled_up: false,
             z_order: 0,
+            page: 0,
         },
     );
     mon_map.insert("DP-1".into(), dp1);

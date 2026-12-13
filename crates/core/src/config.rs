@@ -32,6 +32,8 @@ pub struct HotkeyConfig {
     pub toggle_hidden_all: Option<String>,
     pub toggle_desktop: Option<String>,
     pub quick_add: Option<String>,
+    pub prev_page: Option<String>,
+    pub next_page: Option<String>,
 }
 
 fn default_theme() -> String {
@@ -44,6 +46,10 @@ fn default_opacity() -> f32 {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_page_count() -> u32 {
+    1
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -61,6 +67,9 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub hidden_dismiss_on_launch: bool,
     pub desktop_inbox_enabled: bool,
+    #[serde(default = "default_page_count")]
+    pub page_count: u32,
+    pub double_click_desktop_hide: bool,
     pub device_profile: Option<String>,
 }
 
@@ -75,6 +84,8 @@ impl Default for AppConfig {
             peek_dismiss_on_launch: true,
             hidden_dismiss_on_launch: true,
             desktop_inbox_enabled: false,
+            page_count: default_page_count(),
+            double_click_desktop_hide: false,
             device_profile: None,
         }
     }

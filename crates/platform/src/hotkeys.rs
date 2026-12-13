@@ -131,6 +131,8 @@ pub fn collect_hotkey_bindings(
         IpcCommand::ToggleHiddenAll,
     );
     push_opt(&config.hotkeys.toggle_desktop, IpcCommand::ToggleDesktop);
+    push_opt(&config.hotkeys.prev_page, IpcCommand::PrevPage);
+    push_opt(&config.hotkeys.next_page, IpcCommand::NextPage);
     for group in &groups.groups {
         push_opt(
             &group.hotkey,

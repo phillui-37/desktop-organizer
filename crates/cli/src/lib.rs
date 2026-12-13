@@ -1,6 +1,6 @@
 use desktop_organizer_core::ipc::IpcCommand;
 
-pub const USAGE: &str = "Usage: desktop-organizer <toggle-peek|toggle-hidden-all|toggle-group <id>|toggle-desktop|toggle-rollup <id>|move-resize <id> <x> <y> <width> <height>|open-manager|reload|quit>";
+pub const USAGE: &str = "Usage: desktop-organizer <toggle-peek|toggle-hidden-all|toggle-group <id>|toggle-desktop|next-page|prev-page|switch-page <n>|move-to-page <id> <n>|toggle-rollup <id>|move-resize <id> <x> <y> <width> <height>|open-manager|reload|quit>";
 
 pub fn parse_cli_args(args: &[String]) -> Result<IpcCommand, String> {
     let Some(first) = args.first().map(String::as_str) else {
@@ -16,6 +16,33 @@ pub fn parse_cli_args(args: &[String]) -> Result<IpcCommand, String> {
             Ok(IpcCommand::ToggleGroup { id: id.to_string() })
         }
         "toggle-desktop" => Ok(IpcCommand::ToggleDesktop),
+        "next-page" => Ok(IpcCommand::NextPage),
+        "prev-page" => Ok(IpcCommand::PrevPage),
+        "switch-page" => {
+            let Some(raw) = args.get(1) else {
+                return Err("switch-page requires a <page> index (0-based)".to_string());
+            };
+            let page: u32 = raw
+                .parse()
+                .map_err(|_| format!("invalid page index '{raw}'"))?;
+            Ok(IpcCommand::SwitchPage { page })
+        }
+        "move-to-page" => {
+            if args.len() < 3 {
+                return Err("move-to-page requires <group_id> <page>".to_string());
+            }
+            let id = args[1].trim();
+            if id.is_empty() {
+                return Err("move-to-page requires a non-empty <group_id>".to_string());
+            }
+            let page: u32 = args[2]
+                .parse()
+                .map_err(|_| format!("invalid page index '{}'", args[2]))?;
+            Ok(IpcCommand::MoveToPage {
+                id: id.to_string(),
+                page,
+            })
+        }
         "toggle-rollup" => {
             let Some(id) = args.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
                 return Err("toggle-rollup requires a <group_id> argument".to_string());

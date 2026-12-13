@@ -41,6 +41,8 @@ fn collect_hotkey_bindings_gathers_global_and_per_group_hotkeys() {
             toggle_hidden_all: Some("Ctrl+Alt+H".into()),
             toggle_desktop: Some("Ctrl+Alt+D".into()),
             quick_add: None,
+            prev_page: Some("Ctrl+Alt+1".into()),
+            next_page: Some("Ctrl+Alt+2".into()),
         },
         ..AppConfig::default()
     };
@@ -62,6 +64,8 @@ fn collect_hotkey_bindings_gathers_global_and_per_group_hotkeys() {
             ("Super+Space".into(), IpcCommand::TogglePeek),
             ("Ctrl+Alt+H".into(), IpcCommand::ToggleHiddenAll),
             ("Ctrl+Alt+D".into(), IpcCommand::ToggleDesktop),
+            ("Ctrl+Alt+1".into(), IpcCommand::PrevPage),
+            ("Ctrl+Alt+2".into(), IpcCommand::NextPage),
             (
                 "Ctrl+Alt+V".into(),
                 IpcCommand::ToggleGroup { id: "vault".into() }

@@ -21,6 +21,25 @@ fn cli_parses_all_subcommands_and_rejects_missing_group_id() {
         IpcCommand::ToggleDesktop
     );
     assert_eq!(
+        parse_cli_args(&args(&["next-page"])).unwrap(),
+        IpcCommand::NextPage
+    );
+    assert_eq!(
+        parse_cli_args(&args(&["prev-page"])).unwrap(),
+        IpcCommand::PrevPage
+    );
+    assert_eq!(
+        parse_cli_args(&args(&["switch-page", "2"])).unwrap(),
+        IpcCommand::SwitchPage { page: 2 }
+    );
+    assert_eq!(
+        parse_cli_args(&args(&["move-to-page", "dev", "1"])).unwrap(),
+        IpcCommand::MoveToPage {
+            id: "dev".into(),
+            page: 1,
+        }
+    );
+    assert_eq!(
         parse_cli_args(&args(&["toggle-rollup", "dev"])).unwrap(),
         IpcCommand::ToggleRollUp { id: "dev".into() }
     );

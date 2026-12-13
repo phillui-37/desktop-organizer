@@ -24,6 +24,7 @@ pub const MIN_FENCE_WIDTH: u32 = 220;
 pub const MIN_FENCE_HEIGHT: u32 = 140;
 pub const MAX_FENCE_DIM: u32 = 16_384;
 pub const FENCE_GRID_SNAP: i32 = 10;
+pub const MAX_DESKTOP_PAGES: u32 = 9;
 
 /// Snap an integer pixel coordinate or size to the nearest multiple of `step`.
 pub fn snap_to_grid(val: i32, step: i32) -> i32 {
@@ -78,6 +79,8 @@ pub struct SurfacePlan {
     pub normal_surfaces: Vec<NormalFenceSurface>,
     pub overlay_board: Option<OverlayBoardPlan>,
     pub desktop_pinning_degraded: bool,
+    pub active_page: u32,
+    pub page_count: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -86,6 +89,13 @@ pub enum StateEvent {
     ToggleHiddenAll,
     ToggleGroup(String),
     ToggleDesktop,
+    NextPage,
+    PrevPage,
+    SwitchPage(u32),
+    MoveGroupToPage {
+        group_id: String,
+        page: u32,
+    },
     ToggleRollUp { group_id: String },
     UpdateGeometry {
         group_id: String,
@@ -121,6 +131,7 @@ pub struct DesktopStateMachine {
     connected_monitors: Vec<ConnectedMonitor>,
     capability: LayerShellCapability,
     desktop_hidden: bool,
+    active_page: u32,
     active_overlay: ActiveOverlay,
 }
 
@@ -139,8 +150,28 @@ impl DesktopStateMachine {
             connected_monitors,
             capability,
             desktop_hidden: false,
+            active_page: 0,
             active_overlay: ActiveOverlay::None,
         }
+    }
+
+    pub fn page_count(&self) -> u32 {
+        let max_used_page = self
+            .monitors
+            .monitors
+            .values()
+            .flat_map(|m| m.values())
+            .map(|g| g.page)
+            .max()
+            .unwrap_or(0);
+        self.config
+            .page_count
+            .max(max_used_page.saturating_add(1))
+            .clamp(1, MAX_DESKTOP_PAGES)
+    }
+
+    pub fn active_page(&self) -> u32 {
+        self.active_page.min(self.page_count().saturating_sub(1))
     }
 
     pub fn config(&self) -> &AppConfig {
@@ -208,6 +239,66 @@ impl DesktopStateMachine {
             StateEvent::ToggleDesktop => {
                 self.desktop_hidden = !self.desktop_hidden;
             }
+            StateEvent::NextPage => {
+                let count = self.page_count();
+                self.active_page = (self.active_page() + 1) % count;
+            }
+            StateEvent::PrevPage => {
+                let count = self.page_count();
+                self.active_page = (self.active_page() + count - 1) % count;
+            }
+            StateEvent::SwitchPage(page) => {
+                self.active_page = page.min(self.page_count().saturating_sub(1));
+            }
+            StateEvent::MoveGroupToPage { group_id, page } => {
+                let is_normal = self
+                    .find_group(&group_id)
+                    .is_some_and(|g| g.visibility == GroupVisibility::Normal);
+                if is_normal {
+                    let target_page = page.min(MAX_DESKTOP_PAGES - 1);
+                    let connected_ids: HashSet<String> = self
+                        .connected_monitors
+                        .iter()
+                        .map(|m| m.id.clone())
+                        .collect();
+                    let target_monitor = self
+                        .monitors
+                        .monitors
+                        .iter()
+                        .find(|(mid, map)| {
+                            connected_ids.contains(*mid) && map.contains_key(&group_id)
+                        })
+                        .or_else(|| {
+                            self.monitors
+                                .monitors
+                                .iter()
+                                .find(|(_, map)| map.contains_key(&group_id))
+                        })
+                        .map(|(mid, _)| mid.clone());
+
+                    if let Some(mid) = target_monitor {
+                        if let Some(geom) = self
+                            .monitors
+                            .monitors
+                            .get_mut(&mid)
+                            .and_then(|map| map.get_mut(&group_id))
+                        {
+                            geom.page = target_page;
+                        }
+                    } else {
+                        let fallback_surfaces = self.compute_all_normal_surfaces();
+                        for surface in fallback_surfaces {
+                            let entry =
+                                self.monitors.monitors.entry(surface.monitor_id).or_default();
+                            let mut geom = surface.geometry;
+                            if surface.group_id == group_id {
+                                geom.page = target_page;
+                            }
+                            entry.entry(surface.group_id).or_insert(geom);
+                        }
+                    }
+                }
+            }
             StateEvent::ToggleRollUp { group_id } => {
                 let is_normal = self
                     .find_group(&group_id)
@@ -245,7 +336,7 @@ impl DesktopStateMachine {
                     } else {
                         // Materialize all currently unplaced Normal fallback surfaces together so
                         // rolling up one unplaced fence never shifts unplaced siblings to x=48.
-                        let fallback_surfaces = self.compute_normal_surfaces();
+                        let fallback_surfaces = self.compute_all_normal_surfaces();
                         for surface in fallback_surfaces {
                             let entry = self.monitors.monitors.entry(surface.monitor_id).or_default();
                             let mut geom = surface.geometry;
@@ -310,7 +401,7 @@ impl DesktopStateMachine {
                             geom.height = snapped_h;
                         }
                     } else {
-                        let fallback_surfaces = self.compute_normal_surfaces();
+                        let fallback_surfaces = self.compute_all_normal_surfaces();
                         for surface in fallback_surfaces {
                             let entry =
                                 self.monitors.monitors.entry(surface.monitor_id).or_default();
@@ -402,6 +493,8 @@ impl DesktopStateMachine {
             normal_surfaces,
             overlay_board,
             desktop_pinning_degraded: degraded,
+            active_page: self.active_page(),
+            page_count: self.page_count(),
         }
     }
 
@@ -427,6 +520,14 @@ impl DesktopStateMachine {
     }
 
     fn compute_normal_surfaces(&self) -> Vec<NormalFenceSurface> {
+        let current_page = self.active_page();
+        self.compute_all_normal_surfaces()
+            .into_iter()
+            .filter(|s| s.geometry.page == current_page)
+            .collect()
+    }
+
+    fn compute_all_normal_surfaces(&self) -> Vec<NormalFenceSurface> {
         let connected_ids: HashSet<&str> = self
             .connected_monitors
             .iter()
@@ -461,7 +562,7 @@ impl DesktopStateMachine {
                 }
             }
 
-            // New normal group with no saved monitor yet gets default placement on primary monitor.
+            // New normal group with no saved monitor yet gets default placement on primary monitor page 0.
             if !placed_on_connected && !has_saved_geometry_anywhere {
                 if let Some(ref primary_id) = primary {
                     surfaces.push(NormalFenceSurface {
@@ -474,6 +575,7 @@ impl DesktopStateMachine {
                             height: 280,
                             rolled_up: false,
                             z_order: fallback_idx,
+                            page: 0,
                         },
                     });
                     fallback_idx += 1;
