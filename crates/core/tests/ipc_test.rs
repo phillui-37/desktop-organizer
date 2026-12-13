@@ -1,3 +1,4 @@
+#[cfg(not(unix))]
 use std::fs;
 use std::thread;
 
@@ -62,7 +63,17 @@ fn ipc_roundtrip_all_commands_over_local_socket() {
 fn stale_socket_file_is_unlinked_and_rebound_cleanly() {
     let dir = tempdir().unwrap();
     let sock = dir.path().join("stale.sock");
-    fs::write(&sock, "stale-dead-endpoint").unwrap();
+    #[cfg(unix)]
+    {
+        // Create a genuine dead Unix domain socket (simulating a crashed daemon).
+        let dead = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        drop(dead);
+        assert!(sock.exists());
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(&sock, "stale-dead-endpoint").unwrap();
+    }
 
     let outcome = bind_single_instance(&sock).unwrap();
     assert!(matches!(outcome, BindOutcome::Bound(_)));

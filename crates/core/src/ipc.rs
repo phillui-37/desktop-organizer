@@ -142,6 +142,19 @@ pub fn bind_single_instance(socket_path: &Path) -> Result<BindOutcome, IpcError>
     }
 
     if socket_path.exists() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileTypeExt;
+            let is_socket = fs::symlink_metadata(socket_path)
+                .map(|m| m.file_type().is_socket())
+                .unwrap_or(false);
+            if !is_socket {
+                let _ = fs::remove_file(socket_path);
+            }
+        }
+    }
+
+    if socket_path.exists() {
         match send_command(socket_path, &IpcCommand::Ping) {
             Ok(IpcResponse::Pong) | Err(IpcError::Timeout(_)) => {
                 return Ok(BindOutcome::AlreadyRunning);
