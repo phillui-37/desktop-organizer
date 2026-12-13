@@ -1,2 +1,4 @@
+pub mod oklab;
+pub mod palette;
 pub mod resolve;
 pub mod schema;

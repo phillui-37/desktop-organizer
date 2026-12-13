@@ -23,6 +23,7 @@ toml = "0.9"
 thiserror = "2.0"
 plist = "1.7"
 notify = "8.0"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 raw-window-handle = "0.6"
