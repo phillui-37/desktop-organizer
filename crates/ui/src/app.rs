@@ -10,6 +10,7 @@ use desktop_organizer_core::config::{
     AppConfig, BlurMode, load_toml_or_default, save_toml_atomic,
 };
 use desktop_organizer_core::groups::{FenceGroup, GroupsFile};
+use desktop_organizer_core::icons::resolve_icon_path;
 use desktop_organizer_core::inbox::{
     DESKTOP_INBOX_GROUP_ID, DesktopInboxState, default_desktop_dir, project_desktop_inbox,
 };
@@ -895,6 +896,14 @@ fn reconcile_surfaces(
         let rolled_up = surface.geometry.rolled_up;
         let tx_degrade = tx.clone();
 
+        let icon_paths: HashMap<String, PathBuf> = group
+            .items
+            .iter()
+            .filter_map(|item| {
+                resolve_icon_path(item.icon.as_deref(), &item.target, catalog, os, &current_home_dir())
+                    .map(|p| (item.id.clone(), p))
+            })
+            .collect();
         let open_task = cx.open_window(opts, move |window, cx| {
             handles_for_open
                 .lock()
@@ -910,6 +919,7 @@ fn reconcile_surfaces(
                     .with_rollup_callback(Some(on_toggle_rollup))
                     .with_geometry(geom_tuple.0, geom_tuple.1, geom_tuple.2, geom_tuple.3)
                     .with_geometry_callback(Some(on_geometry_changed))
+                    .with_icon_paths(icon_paths)
             })
         });
 

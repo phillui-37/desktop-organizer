@@ -486,6 +486,48 @@ impl Render for ManagerView {
             );
         }
 
+        if !self.catalog.is_empty() {
+            if let Some(target_group) = self
+                .groups
+                .iter()
+                .find(|g| g.visibility == GroupVisibility::Normal)
+                .or_else(|| self.groups.first())
+            {
+                let target_id = target_group.id.clone();
+                let target_title = target_group.title.clone();
+                let mut chips = div().flex().flex_wrap().gap(px(6.0));
+                for entry in self.catalog.iter().take(6) {
+                    let entry_clone = entry.clone();
+                    let tid = target_id.clone();
+                    chips = chips.child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(6.0))
+                            .bg(rgba(0x233044ff))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.quick_add_catalog_entry(&tid, &entry_clone, cx);
+                                }),
+                            )
+                            .child(format!("+ {}", entry.name)),
+                    );
+                }
+                root = root.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .p(px(10.0))
+                        .rounded(px(8.0))
+                        .bg(rgba(0x1b2230ff))
+                        .child(format!("Quick-Add Discovered Apps → {target_title}"))
+                        .child(chips),
+                );
+            }
+        }
+
         root
     }
 }

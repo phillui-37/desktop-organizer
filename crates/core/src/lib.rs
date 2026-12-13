@@ -2,6 +2,7 @@ pub mod catalog;
 pub mod config;
 pub mod filter;
 pub mod groups;
+pub mod icons;
 pub mod inbox;
 pub mod ipc;
 pub mod launcher;

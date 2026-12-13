@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -7,13 +7,14 @@ use desktop_organizer_core::filter::{FilterMatch, FilterQuery, filter_items};
 use desktop_organizer_core::groups::{
     FenceGroup, GroupVisibility, TargetHealth, evaluate_target_health,
 };
+use desktop_organizer_core::icons::item_monogram;
 use desktop_organizer_core::inbox::DESKTOP_INBOX_GROUP_ID;
 use desktop_organizer_core::state::{MIN_FENCE_HEIGHT, MIN_FENCE_WIDTH};
 use desktop_organizer_core::tags::{add_tag, collect_group_tags, remove_tag};
 use desktop_organizer_theme::resolve::ResolvedTheme;
 use gpui::{
     Context, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
-    Window, div, prelude::*, px, rgba,
+    Window, div, img, prelude::*, px, rgba,
 };
 
 pub type LaunchCallback = Arc<dyn Fn(&str) + Send + Sync>;
@@ -34,6 +35,7 @@ pub struct FenceView {
     group: FenceGroup,
     theme: ResolvedTheme,
     known_app_ids: HashSet<String>,
+    icon_paths: HashMap<String, PathBuf>,
     filter_text: String,
     selected_match_idx: usize,
     editing_tags_for_item: Option<String>,
@@ -62,6 +64,7 @@ impl FenceView {
             group,
             theme,
             known_app_ids,
+            icon_paths: HashMap::new(),
             filter_text: String::new(),
             selected_match_idx: 0,
             editing_tags_for_item: None,
@@ -100,6 +103,11 @@ impl FenceView {
 
     pub fn with_geometry_callback(mut self, cb: Option<GeometryChangedCallback>) -> Self {
         self.on_geometry_changed = cb;
+        self
+    }
+
+    pub fn with_icon_paths(mut self, icon_paths: HashMap<String, PathBuf>) -> Self {
+        self.icon_paths = icon_paths;
         self
     }
 
@@ -485,7 +493,58 @@ impl Render for FenceView {
                 TargetHealth::Missing => rgba(theme.text_muted.to_u32_rgba()),
             };
 
-            let mut card = div()
+            let icon_sz = theme.icon_size.clamp(24.0, 48.0);
+            let icon_el = if let Some(path) = self.icon_paths.get(&item.id) {
+                div()
+                    .w(px(icon_sz))
+                    .h(px(icon_sz))
+                    .rounded(px(8.0))
+                    .overflow_hidden()
+                    .child(img(path.clone()).w(px(icon_sz)).h(px(icon_sz)))
+            } else {
+                let (badge, initial) = item_monogram(&item.name, &item.target);
+                div()
+                    .w(px(icon_sz))
+                    .h(px(icon_sz))
+                    .rounded(px(8.0))
+                    .bg(rgba(theme.tag_chip_bg.to_u32_rgba()))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .text_color(rgba(theme.accent.to_u32_rgba()))
+                            .child(initial),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgba(theme.text_muted.to_u32_rgba()))
+                            .child(badge),
+                    )
+            };
+
+            let mut text_col_box = div().flex().flex_col().child(label);
+            if !item.tags.is_empty() {
+                let tag_summary = item
+                    .tags
+                    .iter()
+                    .map(|t| format!("#{t}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                text_col_box = text_col_box.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgba(theme.text_muted.to_u32_rgba()))
+                        .child(tag_summary),
+                );
+            }
+
+            let card = div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
                 .px(px(10.0))
                 .py(px(8.0))
                 .rounded(px(8.0))
@@ -514,21 +573,8 @@ impl Render for FenceView {
                         this.open_tag_editor(&item_id_right, cx);
                     }),
                 )
-                .child(label);
-
-            if !item.tags.is_empty() {
-                let tag_summary = item
-                    .tags
-                    .iter()
-                    .map(|t| format!("#{t}"))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                card = card.child(
-                    div()
-                        .text_color(rgba(theme.text_muted.to_u32_rgba()))
-                        .child(tag_summary),
-                );
-            }
+                .child(icon_el)
+                .child(text_col_box);
 
             grid = grid.child(card);
         }
