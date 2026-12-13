@@ -25,6 +25,9 @@ use desktop_organizer_core::state::{
 use desktop_organizer_platform::appearance::{
     detect_current_wallpaper_for_appearance, detect_system_appearance,
 };
+use desktop_organizer_platform::hotkeys::{
+    HotkeyRuntime, collect_hotkey_bindings, start_hotkey_listener,
+};
 use desktop_organizer_platform::watcher::ConfigWatcher;
 use desktop_organizer_platform::{
     DesktopWindowBackend, SurfaceBounds, SurfaceVisualOptions, WindowRole, default_window_backend,
@@ -762,6 +765,8 @@ struct SurfaceHandles {
     normal: HashMap<String, (NormalSurfaceSignature, AnyWindowHandle)>,
     overlay: Option<(OverlaySignature, AnyWindowHandle)>,
     manager: Option<WindowHandle<ManagerView>>,
+    hotkey_bindings: Vec<(String, IpcCommand)>,
+    hotkey_runtime: Option<HotkeyRuntime>,
 }
 
 fn close_window_handle(
@@ -824,6 +829,43 @@ fn reconcile_surfaces(
             ctrl.gnome_pinning_banner().map(ToString::to_string),
         )
     };
+
+    // 0. Reconcile OS global hotkeys on the main thread when bindings change.
+    let desired_hotkeys = collect_hotkey_bindings(&config, &GroupsFile { groups: user_groups.clone() });
+    let hotkeys_changed = {
+        let h = handles.lock().unwrap();
+        h.hotkey_runtime.is_none() || h.hotkey_bindings != desired_hotkeys
+    };
+    if hotkeys_changed {
+        // Drop previous runtime BEFORE registering new bindings so X11/macOS grabs never conflict.
+        {
+            let mut h = handles.lock().unwrap();
+            h.hotkey_runtime = None;
+            h.hotkey_bindings = desired_hotkeys.clone();
+        }
+        let tx_hk = tx.clone();
+        let (results, runtime) = start_hotkey_listener(
+            desired_hotkeys,
+            Arc::new(move |cmd| {
+                let (reply_tx, _reply_rx) = mpsc::channel();
+                let _ = tx_hk.send(RuntimeMessage::Ipc {
+                    cmd,
+                    reply: reply_tx,
+                });
+            }),
+        );
+        for res in &results {
+            if !res.registered {
+                if let Some(ref err) = res.error {
+                    eprintln!(
+                        "desktop-organizer: hotkey '{}' not registered: {err}",
+                        res.accelerator
+                    );
+                }
+            }
+        }
+        handles.lock().unwrap().hotkey_runtime = Some(runtime);
+    }
 
     // 1. Reconcile Normal desktop fence windows (recreating when Roll-up height, theme, or bounds change).
     let desired_normal: HashSet<String> = plan

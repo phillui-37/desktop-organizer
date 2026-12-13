@@ -1,4 +1,5 @@
 pub mod appearance;
+pub mod hotkeys;
 pub mod stub;
 pub mod watcher;
 
