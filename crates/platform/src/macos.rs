@@ -104,4 +104,23 @@ impl DesktopWindowBackend for MacOsWindowBackend {
         }
         Ok(())
     }
+
+    fn unmap_surface(&self, handle: RawWindowHandle) -> Result<(), PlatformError> {
+        let Some(_mtm) = MainThreadMarker::new() else {
+            return Err(PlatformError::Backend(
+                "unmap_surface must be called on the macOS main thread".into(),
+            ));
+        };
+        let RawWindowHandle::AppKit(appkit) = handle else {
+            return Err(PlatformError::UnsupportedHandle);
+        };
+        // SAFETY: Verified on macOS main thread; `orderOut(None)` immediately unmaps the NSPanel/NSWindow.
+        unsafe {
+            let ns_view: &NSView = &*(appkit.ns_view.as_ptr().cast::<NSView>());
+            if let Some(window) = ns_view.window() {
+                window.orderOut(None);
+            }
+        }
+        Ok(())
+    }
 }

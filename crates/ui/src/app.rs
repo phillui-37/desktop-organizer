@@ -24,8 +24,8 @@ use desktop_organizer_platform::{
 use desktop_organizer_theme::resolve::{ResolvedTheme, resolve_theme_with_config};
 use desktop_organizer_theme::schema::{ThemePack, builtin_dark_theme, load_theme_packs};
 use gpui::{
-    ActivationPolicy, AnyWindowHandle, App, Bounds, Size, WindowBackgroundAppearance, WindowBounds,
-    WindowKind, WindowOptions, point, prelude::*, px,
+    ActivationPolicy, AnyWindowHandle, App, Bounds, QuitMode, Size, WindowBackgroundAppearance,
+    WindowBounds, WindowKind, WindowOptions, point, prelude::*, px,
 };
 use raw_window_handle::HasWindowHandle;
 
@@ -398,8 +398,15 @@ struct SurfaceHandles {
     manager: Option<AnyWindowHandle>,
 }
 
-fn close_window_handle(handle: AnyWindowHandle, cx: &mut App) {
+fn close_window_handle(
+    handle: AnyWindowHandle,
+    backend: &dyn DesktopWindowBackend,
+    cx: &mut App,
+) {
     let _ = cx.update_window(handle, |_, window, _| {
+        if let Ok(raw) = HasWindowHandle::window_handle(window) {
+            let _ = backend.unmap_surface(raw.as_raw());
+        }
         window.remove_window();
     });
 }
@@ -464,7 +471,7 @@ fn reconcile_surfaces(
             .collect()
     };
     for win in stale_normals {
-        close_window_handle(win, cx);
+        close_window_handle(win, backend.as_ref().as_ref(), cx);
     }
 
     for surface in &plan.normal_surfaces {
@@ -544,7 +551,7 @@ fn reconcile_surfaces(
     };
     if needs_overlay_replace {
         if let Some((_, old_handle)) = handles.lock().unwrap().overlay.take() {
-            close_window_handle(old_handle, cx);
+            close_window_handle(old_handle, backend.as_ref().as_ref(), cx);
         }
         if let Some(board_plan) = plan.overlay_board.clone() {
             let visual = SurfaceVisualOptions {
@@ -744,7 +751,9 @@ pub fn run_daemon(paths: ConfigPaths, ipc_listener: IpcListener) {
         });
     }
 
-    gpui_platform::application().run(move |cx: &mut App| {
+    gpui_platform::application()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx: &mut App| {
         // Use GPUI's native Accessory activation policy (LSUIElement on macOS) so Cocoa's
         // GPUIApplication subclass is never bypassed.
         cx.set_activation_policy(ActivationPolicy::Accessory);

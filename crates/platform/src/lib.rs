@@ -62,6 +62,11 @@ pub trait DesktopWindowBackend: Send + Sync {
         role: WindowRole,
         visual: SurfaceVisualOptions,
     ) -> Result<(), PlatformError>;
+    /// Immediately hide/unmap a native window before GPUI tears it down (critical on macOS
+    /// so dismissed Hidden/Peek NSPanels never linger onscreen in WindowServer).
+    fn unmap_surface(&self, _handle: RawWindowHandle) -> Result<(), PlatformError> {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
